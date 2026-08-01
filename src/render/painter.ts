@@ -11,14 +11,17 @@ import {CrossTileSymbolIndex} from '../symbol/cross_tile_symbol_index.ts';
 import {shaders} from '../shaders/shaders.ts';
 import {Program} from '../webgl/program.ts';
 import {programUniforms} from '../webgl/program/program_uniforms.ts';
-import {Context} from '../webgl/context.ts';
+import {Context, type BackendDevice} from '../webgl/context.ts';
 import {DepthMode} from '../webgl/depth_mode.ts';
 import {StencilMode} from '../webgl/stencil_mode.ts';
 import {ColorMode} from '../webgl/color_mode.ts';
 import {CullFaceMode} from '../webgl/cull_face_mode.ts';
 import {Texture} from '../webgl/texture.ts';
 import {Color} from '@maplibre/maplibre-gl-style-spec';
-import {selectDebugSource, webglDrawFunctions, type DrawFunctions} from '../webgl/draw/index.ts';
+import {selectDebugSource, webglDrawFunctions} from '../webgl/draw/index.ts';
+import type {DrawFunctions} from './draw_functions.ts';
+import type {RendererBackend} from './renderer_backend.ts';
+import {WebGLRendererBackend} from '../webgl/webgl_renderer_backend.ts';
 import {type OverscaledTileID} from '../tile/tile_id.ts';
 import {Mesh} from './mesh.ts';
 import {MercatorShaderDefine, MercatorShaderVariantKey} from '../geo/projection/mercator_projection.ts';
@@ -87,6 +90,7 @@ export type RTTObject = {
  */
 export class Painter {
     drawFunctions: DrawFunctions;
+    rendererBackend: RendererBackend;
     context: Context;
     transform: IReadonlyTransform;
     renderToTexture: IRenderToTexture;
@@ -159,9 +163,10 @@ export class Painter {
     // every time the camera-matrix changes the terrain-facilitators will be redrawn.
     terrainFacilitator: {depthDirty: boolean; coordsDirty: boolean; matrix: mat4; renderTime: number};
 
-    constructor(gl: WebGL2RenderingContext, transform: IReadonlyTransform) {
-        this.drawFunctions = webglDrawFunctions;
-        this.context = new Context(gl);
+    constructor(gl: WebGL2RenderingContext, transform: IReadonlyTransform, drawFunctions: DrawFunctions = webglDrawFunctions, rendererBackend: RendererBackend = new WebGLRendererBackend()) {
+        this.drawFunctions = drawFunctions;
+        this.rendererBackend = rendererBackend;
+        this.context = new Context(gl, rendererBackend.device as BackendDevice | null);
         this.transform = transform;
         this.layerOpacityFbo = null;
         this._tileTextures = {};
@@ -187,7 +192,8 @@ export class Painter {
         this.width = Math.floor(width * pixelRatio);
         this.height = Math.floor(height * pixelRatio);
         this.pixelRatio = pixelRatio;
-        this.context.viewport.set([0, 0, this.width, this.height]);
+        if (this.rendererBackend.type === 'webgl') this.context.viewport.set([0, 0, this.width, this.height]);
+        this.rendererBackend.resize(this.width, this.height, pixelRatio);
 
         if (this.style) {
             for (const layerId of this.style._order) {
@@ -533,7 +539,7 @@ export class Painter {
         for (const id in tileManagers) {
             const tileManager = tileManagers[id];
             if (tileManager.used) {
-                tileManager.prepare(this.context);
+                this.rendererBackend.prepareTileManager(tileManager, this);
             }
 
             coordsAscending[id] = tileManager.getVisibleCoordinates(false);
@@ -575,12 +581,19 @@ export class Painter {
         }
 
         // Rebind the main framebuffer now that all offscreen layers have been rendered:
-        this.context.viewport.set([0, 0, this.width, this.height]);
-        this.context.bindFramebuffer.set(null);
+        if (this.rendererBackend.type === 'webgl') {
+            this.context.viewport.set([0, 0, this.width, this.height]);
+            this.context.bindFramebuffer.set(null);
+        }
 
         // Clear buffers in preparation for drawing to the main framebuffer
-        this.context.clear({color: options.showOverdrawInspector ? Color.black : Color.transparent, depth: 1});
-        this.clearStencil();
+        const clearColor = options.showOverdrawInspector ? Color.black : Color.transparent;
+        if (this.rendererBackend.type === 'webgl') {
+            this.context.clear({color: clearColor, depth: 1});
+            this.clearStencil();
+        } else {
+            this.rendererBackend.beginFrame(clearColor);
+        }
 
         // draw sky first to not overwrite symbols
         if (this.style.sky) this.drawFunctions.sky(this, this.style.sky);
@@ -598,7 +611,7 @@ export class Painter {
                 const tileManager = tileManagers[layer.source];
                 const coords = coordsAscending[layer.source];
 
-                this.renderTileClippingMasks(layer, coords, false);
+                if (this.rendererBackend.supportsTileClipping()) this.renderTileClippingMasks(layer, coords, false);
                 this.renderLayer(this, tileManager, layer, coords, renderOptions);
             }
         }
@@ -629,7 +642,7 @@ export class Painter {
             // separate clipping masks
             const coords = (layer.type === 'symbol' ? coordsDescendingSymbol : coordsDescending)[layer.source];
 
-            this.renderTileClippingMasks(layer, coordsAscending[layer.source], !!this.renderToTexture);
+            if (this.rendererBackend.supportsTileClipping()) this.renderTileClippingMasks(layer, coordsAscending[layer.source], !!this.renderToTexture);
             this.renderLayer(this, tileManager, layer, coords, renderOptions);
         }
 
@@ -651,7 +664,11 @@ export class Painter {
 
         // Set defaults for most GL values so that anyone using the state after the render
         // encounters more expected values.
-        this.context.setDefault();
+        if (this.rendererBackend.type === 'webgl') {
+            this.context.setDefault();
+        } else {
+            this.rendererBackend.endFrame();
+        }
     }
 
     /**
@@ -659,7 +676,7 @@ export class Painter {
      * Marks coords as depthDirty so they are re-rendered on next demand.
      */
     maybeDrawDepth(requireExact: boolean): void {
-        if (!this.style?.map?.terrain) {
+        if (!this.rendererBackend.supportsTerrain() || !this.style?.map?.terrain) {
             return;
         }
         const prevMatrix = this.terrainFacilitator.matrix;
@@ -685,7 +702,7 @@ export class Painter {
      * Render the coords framebuffer if it is coordsDirty
      */
     maybeDrawCoords(): void {
-        if (!this.style?.map?.terrain || !this.terrainFacilitator.coordsDirty) {
+        if (!this.rendererBackend.supportsTerrain() || !this.style?.map?.terrain || !this.terrainFacilitator.coordsDirty) {
             return;
         }
         this.terrainFacilitator.coordsDirty = false;
@@ -873,6 +890,7 @@ export class Painter {
      * Set GL state shared by all layers.
      */
     setBaseState(): void {
+        if (this.rendererBackend.type !== 'webgl') return;
         const gl = this.context.gl;
         this.context.cullFace.set(false);
         this.context.viewport.set([0, 0, this.width, this.height]);
@@ -946,8 +964,9 @@ export class Painter {
         }
 
         if (this.context) {
-            this.context.setDefault();
+            if (this.rendererBackend.type === 'webgl') this.context.setDefault();
         }
+        this.rendererBackend.destroy();
     }
 
     /*
@@ -956,6 +975,7 @@ export class Painter {
      * Note: drawing buffer size changes only when canvas size changes
      */
     overLimit(): boolean {
+        if (this.rendererBackend.type !== 'webgl') return false;
         const {drawingBufferWidth, drawingBufferHeight} = this.context.gl;
         return this.width !== drawingBufferWidth || this.height !== drawingBufferHeight;
     }

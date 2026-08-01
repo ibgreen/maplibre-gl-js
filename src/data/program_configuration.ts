@@ -37,6 +37,16 @@ export type BinderUniform = {
     binding: Uniform<any>;
 };
 
+/** Backend-neutral description of a data-driven paint attribute. */
+export type PaintAttribute = {
+    property: string;
+    name: string;
+    kind: 'source' | 'composite';
+    valueType: 'number' | 'color';
+    vertexBuffer: VertexBuffer;
+    interpolationFactor: number;
+};
+
 function packColor(color: Color): [number, number] {
     return [
         packUint8ToFloat(255 * color.r, 255 * color.g),
@@ -245,7 +255,7 @@ class SourceExpressionBinder implements AttributeBinder {
 
     upload(context: Context) {
         if (this.paintVertexArray?.arrayBuffer.byteLength) {
-            if (this.paintVertexBuffer?.buffer) {
+            if (this.paintVertexBuffer) {
                 this.paintVertexBuffer.updateData(this.paintVertexArray);
             } else {
                 this.paintVertexBuffer = context.createVertexBuffer(this.paintVertexArray, this.paintVertexAttributes, this.expression.isStateDependent);
@@ -321,7 +331,7 @@ class CompositeExpressionBinder implements AttributeBinder, UniformBinder {
 
     upload(context: Context) {
         if (this.paintVertexArray?.arrayBuffer.byteLength) {
-            if (this.paintVertexBuffer?.buffer) {
+            if (this.paintVertexBuffer) {
                 this.paintVertexBuffer.updateData(this.paintVertexArray);
             } else {
                 this.paintVertexBuffer = context.createVertexBuffer(this.paintVertexArray, this.paintVertexAttributes, this.expression.isStateDependent);
@@ -541,6 +551,41 @@ export class ProgramConfiguration {
     getMaxValue(property: string): number {
         const binder = this.binders[property];
         return binder instanceof SourceExpressionBinder || binder instanceof CompositeExpressionBinder ? binder.maxValue : 0;
+    }
+
+    /**
+     * Returns uploaded paint attributes and composite interpolation factors without
+     * exposing WebGL uniforms. Renderer backends use this to consume the bucket's
+     * existing CPU-generated paint arrays.
+     */
+    getPaintAttributes(globals: GlobalProperties): PaintAttribute[] {
+        const attributes: PaintAttribute[] = [];
+
+        for (const property in this.binders) {
+            const binder = this.binders[property];
+            if (binder instanceof SourceExpressionBinder && binder.paintVertexBuffer) {
+                attributes.push({
+                    property,
+                    name: binder.paintVertexAttributes[0].name,
+                    kind: 'source',
+                    valueType: binder.type as 'number' | 'color',
+                    vertexBuffer: binder.paintVertexBuffer,
+                    interpolationFactor: 0
+                });
+            } else if (binder instanceof CompositeExpressionBinder && binder.paintVertexBuffer) {
+                const currentZoom = binder.useIntegerZoom ? Math.floor(globals.zoom) : globals.zoom;
+                attributes.push({
+                    property,
+                    name: binder.paintVertexAttributes[0].name,
+                    kind: 'composite',
+                    valueType: binder.type as 'number' | 'color',
+                    vertexBuffer: binder.paintVertexBuffer,
+                    interpolationFactor: clamp(binder.expression.interpolationFactor(currentZoom, binder.zoom, binder.zoom + 1), 0, 1)
+                });
+            }
+        }
+
+        return attributes;
     }
 
     populatePaintArrays(newLength: number, feature: Feature, options: PaintOptions): void {

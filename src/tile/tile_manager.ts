@@ -230,6 +230,22 @@ export class TileManager extends Evented {
     }
 
     /**
+     * Prepares tile state and uploads resources used by the luma renderer.
+     *
+     * @internal
+     */
+    prepareLuma(context: Context): void {
+        if (this._source.prepare) {
+            this._source.prepare();
+        }
+
+        this._state.coalesceChanges(this._inViewTiles, this.map ? this.map.painter : null);
+        for (const tile of this._inViewTiles.getAllTiles()) {
+            tile.uploadLuma(context);
+        }
+    }
+
+    /**
      * Return all tile ids ordered with z-order, and cast to numbers
      */
     getIds(): string[] {

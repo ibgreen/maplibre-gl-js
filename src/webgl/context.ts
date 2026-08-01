@@ -16,6 +16,21 @@ import type {
 } from '../util/struct_array.ts';
 import type {Color} from '@maplibre/maplibre-gl-style-spec';
 
+/** Minimal backend buffer used by shared bucket resource wrappers. */
+export type BackendBuffer = {
+    write(data: ArrayBufferLike | ArrayBufferView, byteOffset?: number): void;
+    destroy(): void;
+};
+
+/** Minimal device surface needed while uploading shared bucket arrays. */
+export type BackendDevice = {
+    createBuffer(props: {
+        data?: ArrayBuffer | ArrayBufferView;
+        usage?: number;
+        indexType?: 'uint16';
+    }): BackendBuffer;
+};
+
 type ClearArgs = {
     color?: Color;
     depth?: number;
@@ -28,6 +43,7 @@ type ClearArgs = {
  */
 export class Context {
     gl: WebGL2RenderingContext;
+    device: BackendDevice | null;
 
     currentNumAttributes: number;
     maxTextureSize: number;
@@ -67,8 +83,9 @@ export class Context {
     extTextureFilterAnisotropic: EXT_texture_filter_anisotropic | null;
     extTextureFilterAnisotropicMax?: GLfloat;
 
-    constructor(gl: WebGL2RenderingContext) {
+    constructor(gl: WebGL2RenderingContext, device: BackendDevice | null = null) {
         this.gl = gl;
+        this.device = device;
         this.clearColor = new ClearColor(this);
         this.clearDepth = new ClearDepth(this);
         this.clearStencil = new ClearStencil(this);

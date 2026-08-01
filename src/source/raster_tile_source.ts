@@ -1,4 +1,4 @@
-import {ensureError, extend, pick} from '../util/util.ts';
+import {ensureError, extend, isImageBitmap, pick} from '../util/util.ts';
 
 import {ImageRequest} from '../util/image_request.ts';
 
@@ -227,12 +227,18 @@ export class RasterTileSource extends Evented<SourceEventType> implements Source
                 const context = this.map.painter.context;
                 const gl = context.gl;
                 const img = response.data;
-                tile.texture = this.map.painter.getTileTexture(img.width);
-                if (tile.texture) {
-                    tile.texture.update(img, {useMipmap: true, premultiply});
+                if (this.map.painter.rendererBackend?.type === 'luma') {
+                    tile.releaseBackendResources();
+                    if (tile.rasterImage && isImageBitmap(tile.rasterImage)) tile.rasterImage.close();
+                    tile.rasterImage = img;
                 } else {
-                    tile.texture = new Texture(context, img, gl.RGBA, {useMipmap: true, premultiply});
-                    tile.texture.bind(gl.LINEAR, gl.CLAMP_TO_EDGE, gl.LINEAR_MIPMAP_NEAREST);
+                    tile.texture = this.map.painter.getTileTexture(img.width);
+                    if (tile.texture) {
+                        tile.texture.update(img, {useMipmap: true, premultiply});
+                    } else {
+                        tile.texture = new Texture(context, img, gl.RGBA, {useMipmap: true, premultiply});
+                        tile.texture.bind(gl.LINEAR, gl.CLAMP_TO_EDGE, gl.LINEAR_MIPMAP_NEAREST);
+                    }
                 }
                 tile.state = 'loaded';
             }
@@ -258,6 +264,9 @@ export class RasterTileSource extends Evented<SourceEventType> implements Source
         if (tile.texture) {
             this.map.painter.saveTileTexture(tile.texture);
         }
+        tile.releaseBackendResources();
+        if (tile.rasterImage && isImageBitmap(tile.rasterImage)) tile.rasterImage.close();
+        tile.rasterImage = null;
     }
 
     hasTransition(): boolean {

@@ -210,7 +210,11 @@ export class SymbolBuffers {
             this.opacityVertexBuffer = context.createVertexBuffer(this.opacityVertexArray, shaderOpacityAttributes, true);
             // This is a performance hack so that we can write to opacityVertexArray with uint32s
             // even though the shaders read uint8s
-            this.opacityVertexBuffer.itemSize = 1;
+            if (context.device) {
+                this.opacityVertexBuffer.setLumaVertexBytePadding(this.opacityVertexArray);
+            } else {
+                this.opacityVertexBuffer.itemSize = 1;
+            }
         }
         if (upload || update) {
             this.programConfigurations.upload(context);

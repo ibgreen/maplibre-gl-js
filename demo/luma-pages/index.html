@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex, nofollow, noarchive, nosnippet, noimageindex">
+    <meta name="googlebot" content="noindex, nofollow, noarchive, nosnippet, noimageindex">
+    <meta name="referrer" content="no-referrer">
+    <title>MapLibre × luma.gl renderer lab</title>
+</head>
+<body>
+    <main>
+        <div id="map" aria-label="Interactive CARTO basemap"></div>
+        <section class="control-panel" aria-label="Map renderer controls">
+            <header>
+                <span class="eyebrow">Experimental renderer lab</span>
+                <h1>luma.gl port of MapLibre’s DrawFunctions interface</h1>
+            </header>
+            <div class="selectors">
+                <label>
+                    CARTO basemap
+                    <select id="basemap-select">
+                        <option value="positron-vector">Positron · vector</option>
+                        <option value="voyager-vector">Voyager · vector</option>
+                        <option value="dark-matter-vector">Dark Matter · vector</option>
+                        <option value="positron-raster">Positron · raster</option>
+                        <option value="voyager-raster">Voyager · raster</option>
+                        <option value="dark-matter-raster">Dark Matter · raster</option>
+                    </select>
+                </label>
+                <label>
+                    Renderer
+                    <select id="renderer-select">
+                        <option value="maplibre">Classic WebGL</option>
+                        <option value="webgl2">luma WebGL2</option>
+                        <option value="webgpu">luma WebGPU</option>
+                    </select>
+                </label>
+            </div>
+            <div class="status-row">
+                <span id="status-indicator" aria-hidden="true"></span>
+                <span id="status" role="status" aria-live="polite">Initializing…</span>
+            </div>
+            <p class="note">Planar background, fill, line, point-symbol, circle, and raster rendering. Line-placed labels are still skipped by the luma backend.</p>
+        </section>
+    </main>
+    <script type="module" src="/main.ts"></script>
+</body>
+</html>

@@ -6,6 +6,7 @@ import type {
 
 import type {Program} from './program.ts';
 import type {Context} from './context.ts';
+import type {BackendBuffer} from './context.ts';
 
 /**
  * An Enum for AttributeType
@@ -31,7 +32,9 @@ export class VertexBuffer {
     itemSize: number;
     dynamicDraw: boolean;
     context: Context;
-    buffer: WebGLBuffer;
+    buffer: WebGLBuffer | null;
+    lumaBuffer: BackendBuffer | null;
+    private lumaVertexBytePadding: boolean;
 
     /**
      * @param dynamicDraw - Whether this buffer will be repeatedly updated.
@@ -44,9 +47,20 @@ export class VertexBuffer {
 
         this.context = context;
         const gl = context.gl;
-        this.buffer = gl.createBuffer();
-        context.bindVertexBuffer.set(this.buffer);
-        gl.bufferData(gl.ARRAY_BUFFER, array.arrayBuffer, this.dynamicDraw ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
+        this.buffer = null;
+        this.lumaBuffer = null;
+        this.lumaVertexBytePadding = false;
+
+        if (context.device) {
+            this.lumaBuffer = context.device.createBuffer({
+                data: new Uint8Array(array.arrayBuffer),
+                usage: 0x0020 | 0x0008
+            });
+        } else {
+            this.buffer = gl.createBuffer();
+            context.bindVertexBuffer.set(this.buffer);
+            gl.bufferData(gl.ARRAY_BUFFER, array.arrayBuffer, this.dynamicDraw ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
+        }
 
         if (!this.dynamicDraw) {
             array.freeBufferAfterUpload();
@@ -54,14 +68,41 @@ export class VertexBuffer {
     }
 
     bind(): void {
-        this.context.bindVertexBuffer.set(this.buffer);
+        if (this.buffer) this.context.bindVertexBuffer.set(this.buffer);
     }
 
     updateData(array: StructArray): void {
         if (array.length !== this.length) throw new Error(`Length of new data is ${array.length}, which doesn't match current length of ${this.length}`);
         const gl = this.context.gl;
-        this.bind();
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, array.arrayBuffer);
+        if (this.lumaBuffer) {
+            this.lumaBuffer.write(this.lumaVertexBytePadding ? this.getPaddedVertexBytes(array) : new Uint8Array(array.arrayBuffer));
+        } else {
+            this.bind();
+            gl.bufferSubData(gl.ARRAY_BUFFER, 0, array.arrayBuffer);
+        }
+    }
+
+    /**
+     * Expands a tightly packed byte attribute to a WebGPU-compatible four-byte
+     * vertex stride while keeping its shader-visible value in the first byte.
+     */
+    setLumaVertexBytePadding(array: StructArray): void {
+        const device = this.context.device;
+        if (!device || !this.lumaBuffer) return;
+        this.lumaVertexBytePadding = true;
+        this.itemSize = 4;
+        this.lumaBuffer.destroy();
+        this.lumaBuffer = device.createBuffer({
+            data: this.getPaddedVertexBytes(array),
+            usage: 0x0020 | 0x0008
+        });
+    }
+
+    private getPaddedVertexBytes(array: StructArray): Uint8Array {
+        const source = new Uint8Array(array.arrayBuffer, 0, array.length * array.bytesPerElement);
+        const padded = new Uint8Array(source.length * 4);
+        for (let index = 0; index < source.length; index++) padded[index * 4] = source[index];
+        return padded;
     }
 
     enableAttributes(gl: WebGL2RenderingContext, program: Program<any>): void {
@@ -103,7 +144,9 @@ export class VertexBuffer {
         const gl = this.context.gl;
         if (this.buffer) {
             gl.deleteBuffer(this.buffer);
-            delete this.buffer;
+            this.buffer = null;
         }
+        this.lumaBuffer?.destroy();
+        this.lumaBuffer = null;
     }
 }

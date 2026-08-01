@@ -65,7 +65,8 @@ export class VerticalPerspectiveProjection implements Projection {
     }
 
     public destroy(): void {
-        // Do nothing.
+        for (const key in this._tileMeshCache) this._tileMeshCache[key].destroy();
+        this._tileMeshCache = {};
     }
 
     private _getMeshKey(options: CreateTileMeshOptions): string {

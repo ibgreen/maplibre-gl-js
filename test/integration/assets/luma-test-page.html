@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="stylesheet" href="/dist/maplibre-gl.css">
+    <style>
+        html, body { margin: 0; padding: 0; background: transparent; }
+        #map { width: 64px; height: 64px; }
+        #demo-controls { display: none; }
+        body.demo { background: #e8edf2; font: 13px/1.35 system-ui, sans-serif; }
+        body.demo #map { position: absolute; inset: 0; width: 100vw; height: 100vh; }
+        body.demo #demo-controls {
+            position: absolute;
+            z-index: 2;
+            top: 12px;
+            left: 12px;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            align-items: end;
+            padding: 10px 12px;
+            border: 1px solid rgb(0 0 0 / 12%);
+            border-radius: 8px;
+            background: rgb(255 255 255 / 94%);
+            box-shadow: 0 2px 12px rgb(0 0 0 / 14%);
+        }
+        #demo-controls label { display: grid; gap: 3px; color: #334155; font-weight: 600; }
+        #demo-controls .demo-title { flex: 0 0 100%; color: #0f172a; font-size: 15px; letter-spacing: -0.01em; }
+        #demo-controls select {
+            min-width: 170px;
+            padding: 6px 28px 6px 8px;
+            border: 1px solid #94a3b8;
+            border-radius: 5px;
+            background: white;
+            color: #0f172a;
+            font: inherit;
+        }
+        #demo-status { min-width: 88px; padding: 6px 8px; color: #475569; }
+        #demo-status[data-state="ready"] { color: #047857; }
+        #demo-status[data-state="error"] { color: #b91c1c; }
+        @media (max-width: 620px) {
+            body.demo #demo-controls { right: 12px; flex-wrap: wrap; }
+            #demo-controls label { flex: 1 1 180px; }
+            #demo-controls select { width: 100%; min-width: 0; }
+        }
+    </style>
+</head>
+<body>
+<div id="map"></div>
+<div id="demo-controls" aria-label="Map renderer controls">
+    <strong class="demo-title">luma.gl port of MapLibre’s DrawFunctions interface</strong>
+    <label>
+        CARTO basemap
+        <select id="basemap-select">
+            <option value="positron-vector">Positron · vector</option>
+            <option value="voyager-vector">Voyager · vector</option>
+            <option value="dark-matter-vector">Dark Matter · vector</option>
+            <option value="positron-raster">Positron · raster</option>
+            <option value="voyager-raster">Voyager · raster</option>
+            <option value="dark-matter-raster">Dark Matter · raster</option>
+        </select>
+    </label>
+    <label>
+        Renderer
+        <select id="renderer-select">
+            <option value="maplibre">Classic WebGL</option>
+            <option value="webgl2">luma WebGL2</option>
+            <option value="webgpu">luma WebGPU</option>
+        </select>
+    </label>
+    <span id="demo-status" role="status" aria-live="polite">Loading…</span>
+</div>
+<script type="module">
+    import * as maplibregl from '/src/index.ts';
+    import {createLumaRenderer} from '/src/luma-core/index.ts';
+
+    maplibregl.setWorkerUrl('/dist/maplibre-gl-worker-dev.mjs');
+
+    const CARTO_ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>';
+    const CARTO_BASEMAPS = {
+        'positron-vector': 'https://basemaps.cartocdn.com/gl/positron-gl-style/style.json',
+        'voyager-vector': 'https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json',
+        'dark-matter-vector': 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json',
+        'positron-raster': createRasterStyle('https://a.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png'),
+        'voyager-raster': createRasterStyle('https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png'),
+        'dark-matter-raster': createRasterStyle('https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png')
+    };
+
+    function createRasterStyle(tileUrl) {
+        return {
+            version: 8,
+            sources: {
+                carto: {
+                    type: 'raster',
+                    tiles: [tileUrl],
+                    tileSize: 256,
+                    attribution: CARTO_ATTRIBUTION,
+                    maxzoom: 20
+                }
+            },
+            layers: [{
+                id: 'carto',
+                type: 'raster',
+                source: 'carto',
+                paint: {'raster-fade-duration': 0}
+            }]
+        };
+    }
+
+    async function applyOperations(map, operations = []) {
+        for (const operation of operations) {
+            if (operation[0] === 'wait') {
+                if (operation.length === 1) {
+                    do {
+                        await map.once('render');
+                    } while (!map.loaded());
+                } else {
+                    await new Promise((resolve) => setTimeout(resolve, operation[1]));
+                    map.redraw();
+                }
+            } else if (typeof map[operation[0]] === 'function') {
+                map[operation[0]](...operation.slice(1));
+            }
+        }
+    }
+
+    window.renderLumaStyle = async (style, deviceType) => {
+        const errors = [];
+        window.lumaTestErrors = errors;
+        const testOptions = style.metadata?.test || {};
+        const mapElement = document.querySelector('#map');
+        mapElement.style.width = `${testOptions.width || 64}px`;
+        mapElement.style.height = `${testOptions.height || 64}px`;
+        const rendererOptions = deviceType === 'maplibre' ? {} : {renderer: createLumaRenderer({deviceType})};
+        const map = new maplibregl.Map({
+            container: 'map',
+            style,
+            ...rendererOptions,
+            interactive: false,
+            attributionControl: false,
+            pixelRatio: 1,
+            fadeDuration: 0,
+            canvasContextAttributes: {preserveDrawingBuffer: true}
+        });
+        window.lumaTestMap = map;
+        map.on('error', (event) => errors.push(event.error?.stack || event.error?.message || String(event.error)));
+        await Promise.race([
+            map.once('load'),
+            new Promise((_, reject) => setTimeout(() => reject(new Error(`Timed out initializing ${deviceType}: ${errors.join('; ')}`)), 15000))
+        ]);
+        await applyOperations(map, testOptions.operations);
+        map.repaint = false;
+        map.redraw();
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return {
+            errors,
+            actualDeviceType: deviceType === 'maplibre' ? map.painter.rendererBackend.type : map.painter.rendererBackend.device.type
+        };
+    };
+
+    function getActiveResourceCounts(map) {
+        const stats = map.painter.rendererBackend.device.statsManager.getStats('GPU Resource Counts');
+        const names = ['Buffers Active', 'Textures Active', 'Samplers Active', 'Shaders Active', 'RenderPipelines Active', 'VertexArrays Active'];
+        return Object.fromEntries(names.map((name) => [name, stats.get(name).count]));
+    }
+
+    window.reloadLumaStyle = async (style, reloadCount) => {
+        const map = window.lumaTestMap;
+        const counts = [getActiveResourceCounts(map)];
+        const mapElement = document.querySelector('#map');
+        for (let index = 0; index < reloadCount; index++) {
+            const styleLoad = map.once('style.load');
+            map.setStyle(structuredClone(style), {diff: false});
+            await styleLoad;
+            mapElement.style.width = `${index % 2 ? 64 : 63}px`;
+            map.resize();
+            while (!map.loaded()) await map.once('render');
+            map.redraw();
+            await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            counts.push(getActiveResourceCounts(map));
+        }
+        return {counts, errors: window.lumaTestErrors};
+    };
+
+    window.removeLumaMap = () => {
+        window.lumaTestMap?.remove();
+        window.lumaTestMap = null;
+        window.lumaTestErrors = [];
+    };
+
+    async function renderDemo() {
+        const basemapSelect = document.querySelector('#basemap-select');
+        const rendererSelect = document.querySelector('#renderer-select');
+        const status = document.querySelector('#demo-status');
+        const previousMap = window.lumaTestMap;
+        const camera = previousMap ? {
+            center: previousMap.getCenter(),
+            zoom: previousMap.getZoom(),
+            bearing: previousMap.getBearing(),
+            pitch: previousMap.getPitch()
+        } : {center: [-74.006, 40.7128], zoom: 11.5, bearing: 0, pitch: 0};
+        previousMap?.remove();
+        window.lumaTestMap = null;
+        window.lumaTestErrors = [];
+        status.textContent = 'Loading…';
+        status.dataset.state = 'loading';
+
+        const renderer = rendererSelect.value;
+        const rendererOptions = renderer === 'maplibre' ? {} : {
+            renderer: createLumaRenderer({deviceType: renderer})
+        };
+        const map = new maplibregl.Map({
+            container: 'map',
+            style: CARTO_BASEMAPS[basemapSelect.value],
+            ...camera,
+            ...rendererOptions,
+            attributionControl: true,
+            fadeDuration: 0
+        });
+        window.lumaTestMap = map;
+        map.addControl(new maplibregl.NavigationControl(), 'bottom-right');
+        map.on('error', (event) => {
+            const message = event.error?.message || String(event.error);
+            window.lumaTestErrors.push(message);
+            status.textContent = 'Error';
+            status.title = message;
+            status.dataset.state = 'error';
+        });
+        map.once('load').then(() => {
+            if (window.lumaTestMap !== map) return;
+            const actualRenderer = renderer === 'maplibre' ? 'Classic WebGL' : `luma ${map.painter.rendererBackend.device.type === 'webgpu' ? 'WebGPU' : 'WebGL2'}`;
+            status.textContent = actualRenderer;
+            status.title = `${basemapSelect.selectedOptions[0].textContent} rendered with ${actualRenderer}`;
+            status.dataset.state = 'ready';
+        });
+        const url = new URL(location.href);
+        url.searchParams.set('demo', '1');
+        url.searchParams.set('basemap', basemapSelect.value);
+        url.searchParams.set('renderer', rendererSelect.value);
+        history.replaceState(null, '', url);
+    }
+
+    if (new URL(location.href).searchParams.get('demo') === '1') {
+        document.body.classList.add('demo');
+        const query = new URL(location.href).searchParams;
+        const basemapSelect = document.querySelector('#basemap-select');
+        const rendererSelect = document.querySelector('#renderer-select');
+        if (CARTO_BASEMAPS[query.get('basemap')]) basemapSelect.value = query.get('basemap');
+        rendererSelect.value = ['maplibre', 'webgl2', 'webgpu'].includes(query.get('renderer')) ? query.get('renderer') : 'webgpu';
+        basemapSelect.addEventListener('change', renderDemo);
+        rendererSelect.addEventListener('change', renderDemo);
+        renderDemo();
+    }
+
+    window.lumaTestReady = true;
+</script>
+</body>
+</html>
