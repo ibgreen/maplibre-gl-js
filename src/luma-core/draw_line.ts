@@ -3,6 +3,7 @@ import {Color} from '@maplibre/maplibre-gl-style-spec';
 import {lineSDFUniformValues, lineUniformValues} from '../webgl/program/line_program.ts';
 import {createBufferLayout, drawIndexed, getVertexArray} from './luma_resources.ts';
 import type {LumaRendererBackend} from './luma_renderer_backend.ts';
+import {defineUniformBlock, type UniformPacking} from './uniform_abi.ts';
 
 import type {AttributeShaderType, BufferLayout, RenderPipeline, Sampler, ShaderLayout, Texture} from '@luma.gl/core';
 import type {LineBucket} from '../data/bucket/line_bucket.ts';
@@ -42,6 +43,23 @@ const SHADER_NAMES: Record<string, string> = {
     'line-floorwidth': 'floorwidth'
 };
 
+const LINE_TILE_UNIFORM_BLOCK = defineUniformBlock('tile', {
+    u_matrix: 'mat4x4<f32>',
+    u_translation_ratio: 'vec4<f32>',
+    u_units_to_pixels: 'vec4<f32>',
+    u_dash_scale: 'vec4<f32>',
+    u_factors0: 'vec4<f32>',
+    u_factors1: 'vec4<f32>'
+} as const);
+
+const LINE_LAYER_UNIFORM_BLOCK = defineUniformBlock('layer', {
+    u_color: 'vec4<f32>',
+    u_style0: 'vec4<f32>',
+    u_style1: 'vec4<f32>',
+    u_dash_from: 'vec4<f32>',
+    u_dash_to: 'vec4<f32>'
+} as const);
+
 type LinePipeline = {pipeline: RenderPipeline; shaderLayout: ShaderLayout};
 type LineAtlasResources = {texture: Texture; sampler: Sampler};
 
@@ -58,15 +76,15 @@ function getGLSLAttributeType(attribute: PaintAttribute): string {
     return attribute.kind === 'composite' ? 'vec2' : 'float';
 }
 
-function createShaderLayout(attributes: PaintAttribute[], dashed: boolean, webGPU: boolean): ShaderLayout {
+function createShaderLayout(attributes: PaintAttribute[], dashed: boolean, webGPU: boolean, packing: UniformPacking): ShaderLayout {
     const bindings: ShaderLayout['bindings'] = [
-        {name: 'Drawable', type: 'uniform', group: 0, location: 0},
-        {name: 'Props', type: 'uniform', group: 0, location: 1}
+        LINE_TILE_UNIFORM_BLOCK.getBinding(packing),
+        LINE_LAYER_UNIFORM_BLOCK.getBinding(packing)
     ];
     if (dashed) {
         bindings.push(
-            {name: 'DashSampler', type: 'sampler', group: 0, location: 2},
-            {name: 'DashTexture', type: 'texture', group: 0, location: 3}
+            {name: 'DashSampler', type: 'sampler', group: 0, location: 4},
+            {name: 'DashTexture', type: 'texture', group: 0, location: 5}
         );
     }
     return {
@@ -99,11 +117,11 @@ function createEvaluation(attribute: PaintAttribute, language: 'glsl' | 'wgsl'):
     }
     if (attribute.valueType === 'color') {
         return attribute.kind === 'composite' ?
-            `${shaderName} = mix(decodeColor(input.${attribute.name}.xy), decodeColor(input.${attribute.name}.zw), drawable.${factorName});` :
+            `${shaderName} = mix(decodeColor(input.${attribute.name}.xy), decodeColor(input.${attribute.name}.zw), tile.u_${factorName});` :
             `${shaderName} = decodeColor(input.${attribute.name});`;
     }
     return attribute.kind === 'composite' ?
-        `${shaderName} = mix(input.${attribute.name}.x, input.${attribute.name}.y, drawable.${factorName});` :
+        `${shaderName} = mix(input.${attribute.name}.x, input.${attribute.name}.y, tile.u_${factorName});` :
         `${shaderName} = input.${attribute.name};`;
 }
 
@@ -114,21 +132,8 @@ function createGLSL(attributes: PaintAttribute[], dashed: boolean): {vertex: str
     return {
         vertex: `#version 300 es
 precision highp float;
-layout(std140) uniform Drawable {
-    mat4 u_matrix;
-    vec4 u_translation_ratio;
-    vec4 u_units_to_pixels;
-    vec4 u_dash_scale;
-    vec4 u_factors0;
-    vec4 u_factors1;
-};
-layout(std140) uniform Props {
-    vec4 u_color;
-    vec4 u_style0;
-    vec4 u_style1;
-    vec4 u_dash_from;
-    vec4 u_dash_to;
-};
+${LINE_TILE_UNIFORM_BLOCK.glslDeclaration}
+${LINE_LAYER_UNIFORM_BLOCK.glslDeclaration}
 layout(location = 0) in ivec2 a_pos_normal;
 layout(location = 1) in vec4 a_data;
 ${declarations}
@@ -194,8 +199,8 @@ void main() {
 `,
         fragment: `#version 300 es
 precision highp float;
-${dashed ? 'layout(std140) uniform Drawable { mat4 u_matrix; vec4 u_translation_ratio; vec4 u_units_to_pixels; vec4 u_dash_scale; vec4 u_factors0; vec4 u_factors1; };' : ''}
-layout(std140) uniform Props { vec4 u_color; vec4 u_style0; vec4 u_style1; vec4 u_dash_from; vec4 u_dash_to; };
+${dashed ? LINE_TILE_UNIFORM_BLOCK.glslDeclaration : ''}
+${LINE_LAYER_UNIFORM_BLOCK.glslDeclaration}
 in vec2 v_normal;
 flat in vec2 v_width2;
 in float v_gamma_scale;
@@ -228,16 +233,9 @@ function createWGSL(attributes: PaintAttribute[], dashed: boolean): string {
         `@location(${ATTRIBUTE_LOCATIONS[attribute.property]}) ${attribute.name}: ${getAttributeType(attribute)}`).join(',\n    ');
     const evaluations = attributes.map((attribute) => createEvaluation(attribute, 'wgsl')).join('\n    ');
     return `
-struct DrawableUniforms {
-    matrix: mat4x4<f32>, translationRatio: vec4<f32>, unitsToPixels: vec4<f32>, dashScale: vec4<f32>,
-    factors0: vec4<f32>, factors1: vec4<f32>
-};
-struct PropsUniforms {
-    color: vec4<f32>, style0: vec4<f32>, style1: vec4<f32>, dashFrom: vec4<f32>, dashTo: vec4<f32>
-};
-@group(0) @binding(0) var<uniform> drawable: DrawableUniforms;
-@group(0) @binding(1) var<uniform> props: PropsUniforms;
-${dashed ? '@group(0) @binding(2) var DashSampler: sampler;\n@group(0) @binding(3) var DashTexture: texture_2d<f32>;' : ''}
+${LINE_TILE_UNIFORM_BLOCK.wgslDeclaration}
+${LINE_LAYER_UNIFORM_BLOCK.wgslDeclaration}
+${dashed ? '@group(0) @binding(4) var DashSampler: sampler;\n@group(0) @binding(5) var DashTexture: texture_2d<f32>;' : ''}
 struct VertexInput {
     @location(0) a_pos_normal: vec2<i32>,
     @location(1) a_data: vec4<u32>${attributeFields ? `,\n    ${attributeFields}` : ''}
@@ -259,11 +257,11 @@ fn decodeColor(encodedColor: vec2<f32>) -> vec4<f32> { return vec4<f32>(unpackFl
 fn floatMod(value: f32, divisor: f32) -> f32 { return value - divisor * floor(value / divisor); }
 @vertex fn vertexMain(input: VertexInput) -> VertexOutput {
     var output: VertexOutput;
-    var color = props.color;
-    var blur = props.style0.x; var opacity = props.style0.y; var gapwidth = props.style0.z; var width = props.style0.w;
-    var offset = props.style1.x; var floorwidth = props.style1.y;
+    var color = layer.u_color;
+    var blur = layer.u_style0.x; var opacity = layer.u_style0.y; var gapwidth = layer.u_style0.z; var width = layer.u_style0.w;
+    var offset = layer.u_style1.x; var floorwidth = layer.u_style1.y;
     ${evaluations}
-    let antialiasing = 1.0 / drawable.translationRatio.w / 2.0;
+    let antialiasing = 1.0 / tile.u_translation_ratio.w / 2.0;
     let data = vec4<f32>(input.a_data);
     let extrude = data.xy - vec2<f32>(128.0);
     let direction = floatMod(data.z, 4.0) - 1.0;
@@ -283,26 +281,26 @@ fn floatMod(value: f32, divisor: f32) -> f32 { return value - divisor * floor(va
     let directionT = 1.0 - abs(directionU);
     let baseOffset = offset * extrude / 63.0 * normal.y;
     let offsetVector = vec2<f32>(baseOffset.x * directionT - baseOffset.y * directionU, baseOffset.x * directionU + baseOffset.y * directionT);
-    let translated = pos + offsetVector / drawable.translationRatio.z + drawable.translationRatio.xy;
-    let extruded = translated + dist / drawable.translationRatio.z;
-    let projectedWithoutExtrude = drawable.matrix * vec4<f32>(translated, 0.0, 1.0);
-    var projectedWithExtrude = drawable.matrix * vec4<f32>(extruded, 0.0, 1.0);
+    let translated = pos + offsetVector / tile.u_translation_ratio.z + tile.u_translation_ratio.xy;
+    let extruded = translated + dist / tile.u_translation_ratio.z;
+    let projectedWithoutExtrude = tile.u_matrix * vec4<f32>(translated, 0.0, 1.0);
+    var projectedWithExtrude = tile.u_matrix * vec4<f32>(extruded, 0.0, 1.0);
     let withoutPerspective = length(dist);
-    let withPerspective = length((projectedWithExtrude.xy - projectedWithoutExtrude.xy) / projectedWithExtrude.w * drawable.unitsToPixels.xy);
+    let withPerspective = length((projectedWithExtrude.xy - projectedWithoutExtrude.xy) / projectedWithExtrude.w * tile.u_units_to_pixels.xy);
     output.gammaScale = withoutPerspective / max(withPerspective, 0.000001);
     projectedWithExtrude.z = (projectedWithExtrude.z + projectedWithExtrude.w) * 0.5;
     output.position = projectedWithExtrude;
     output.width2 = vec2<f32>(outset, inset);
-    output.color = color * opacity * props.style1.z;
+    output.color = color * opacity * layer.u_style1.z;
     output.tilePosition = extruded;
     output.blur = blur;
     ${dashed ? `
-    let patternScaleAX = drawable.unitsToPixels.z / props.dashFrom.w / drawable.dashScale.x;
-    let patternScaleAY = -props.dashFrom.z / 2.0 / drawable.dashScale.w;
-    let patternScaleBX = drawable.unitsToPixels.z / props.dashTo.w / drawable.dashScale.y;
-    let patternScaleBY = -props.dashTo.z / 2.0 / drawable.dashScale.w;
-    output.texA = vec2<f32>(linesofar * patternScaleAX / floorwidth, normal.y * patternScaleAY + (props.dashFrom.y + 0.5) / drawable.dashScale.w);
-    output.texB = vec2<f32>(linesofar * patternScaleBX / floorwidth, normal.y * patternScaleBY + (props.dashTo.y + 0.5) / drawable.dashScale.w);
+    let patternScaleAX = tile.u_units_to_pixels.z / layer.u_dash_from.w / tile.u_dash_scale.x;
+    let patternScaleAY = -layer.u_dash_from.z / 2.0 / tile.u_dash_scale.w;
+    let patternScaleBX = tile.u_units_to_pixels.z / layer.u_dash_to.w / tile.u_dash_scale.y;
+    let patternScaleBY = -layer.u_dash_to.z / 2.0 / tile.u_dash_scale.w;
+    output.texA = vec2<f32>(linesofar * patternScaleAX / floorwidth, normal.y * patternScaleAY + (layer.u_dash_from.y + 0.5) / tile.u_dash_scale.w);
+    output.texB = vec2<f32>(linesofar * patternScaleBX / floorwidth, normal.y * patternScaleBY + (layer.u_dash_to.y + 0.5) / tile.u_dash_scale.w);
     output.floorwidth = floorwidth;
     ` : ''}
     return output;
@@ -310,13 +308,13 @@ fn floatMod(value: f32, divisor: f32) -> f32 { return value - divisor * floor(va
 @fragment fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
     if (input.tilePosition.x < 0.0 || input.tilePosition.y < 0.0 || input.tilePosition.x > 8192.0 || input.tilePosition.y > 8192.0) { discard; }
     let distance = length(input.normal) * input.width2.x;
-    let blurWidth = (input.blur + 1.0 / drawable.translationRatio.w) * input.gammaScale;
+    let blurWidth = (input.blur + 1.0 / tile.u_translation_ratio.w) * input.gammaScale;
     var alpha = clamp(min(distance - (input.width2.y - blurWidth), input.width2.x - distance) / max(blurWidth, 0.000001), 0.0, 1.0);
     ${dashed ? `
     let sdfDistanceA = textureSample(DashTexture, DashSampler, input.texA).r;
     let sdfDistanceB = textureSample(DashTexture, DashSampler, input.texB).r;
-    let sdfDistance = mix(sdfDistanceA, sdfDistanceB, drawable.unitsToPixels.w);
-    let sdfGamma = (drawable.dashScale.z / 256.0 / drawable.translationRatio.w) / min(props.dashFrom.w, props.dashTo.w);
+    let sdfDistance = mix(sdfDistanceA, sdfDistanceB, tile.u_units_to_pixels.w);
+    let sdfGamma = (tile.u_dash_scale.z / 256.0 / tile.u_translation_ratio.w) / min(layer.u_dash_from.w, layer.u_dash_to.w);
     alpha *= smoothstep(0.5 - sdfGamma / input.floorwidth, 0.5 + sdfGamma / input.floorwidth, sdfDistance);
     ` : ''}
     return input.color * alpha;
@@ -335,7 +333,8 @@ function getPipeline(backend: LumaRendererBackend, attributes: PaintAttribute[],
     if (cached) return cached;
 
     const device = backend.device;
-    const shaderLayout = createShaderLayout(attributes, dashed, device.type === 'webgpu');
+    const packing = device.type === 'webgpu' ? 'wgsl-uniform' : 'std140';
+    const shaderLayout = createShaderLayout(attributes, dashed, device.type === 'webgpu', packing);
     let vertexShader;
     let fragmentShader;
     if (device.type === 'webgpu') {
@@ -418,6 +417,7 @@ function getColorData(color: Color): [number, number, number, number] {
 export function drawLumaLine(painter: Painter, tileManager: TileManager, layer: LineStyleLayer, coordinates: OverscaledTileID[], renderOptions: RenderOptions): void {
     if (painter.renderPass !== 'translucent') return;
     const backend = painter.rendererBackend as LumaRendererBackend;
+    const packing = backend.device.type === 'webgpu' ? 'wgsl-uniform' : 'std140';
     if ((renderOptions.isRenderingGlobe && !painter.rendererBackend.supportsGlobe()) ||
         (renderOptions.isRenderingToTexture && !painter.rendererBackend.supportsRenderToTexture())) {
         backend.warnUnsupported(layer.id, 'line outside planar rendering');
@@ -455,56 +455,60 @@ export function drawLumaLine(painter: Painter, tileManager: TileManager, layer: 
             lineSDFUniformValues(painter, tile, layer, painter.transform.getPixelScale(), crossfade) : null;
         const uniformValues = dashUniformValues || lineUniformValues(painter, tile, layer, painter.transform.getPixelScale());
         const projectionData = painter.transform.getProjectionData({overscaledTileID: coordinate, applyGlobeMatrix: false, applyTerrainMatrix: false});
-        const drawableData = new Float32Array(36);
-        drawableData.set(projectionData.mainMatrix, 0);
-        drawableData.set([
-            ...(uniformValues.u_translation as [number, number]),
-            uniformValues.u_ratio as number,
-            uniformValues.u_device_pixel_ratio as number
-        ], 16);
-        drawableData.set([
-            ...(uniformValues.u_units_to_pixels as [number, number]),
-            dashUniformValues?.u_tileratio as number || 0,
-            dashUniformValues?.u_mix as number || 0
-        ], 20);
-        drawableData.set([
-            dashUniformValues?.u_crossfade_from as number || 0,
-            dashUniformValues?.u_crossfade_to as number || 0,
-            painter.lineAtlas.width,
-            painter.lineAtlas.height
-        ], 24);
+        const factors0 = [0, 0, 0, 0];
+        const factors1 = [0, 0, 0, 0];
         for (const attribute of attributes) {
             const propertyIndex = LINE_PROPERTIES.indexOf(attribute.property as typeof LINE_PROPERTIES[number]);
-            if (propertyIndex >= 0) drawableData[28 + propertyIndex] = attribute.interpolationFactor;
+            if (propertyIndex >= 0) (propertyIndex < 4 ? factors0 : factors1)[propertyIndex % 4] = attribute.interpolationFactor;
         }
+        const tileData = LINE_TILE_UNIFORM_BLOCK.pack({
+            u_matrix: projectionData.mainMatrix,
+            u_translation_ratio: [
+                ...(uniformValues.u_translation as [number, number]),
+                uniformValues.u_ratio as number,
+                uniformValues.u_device_pixel_ratio as number
+            ],
+            u_units_to_pixels: [
+                ...(uniformValues.u_units_to_pixels as [number, number]),
+                dashUniformValues?.u_tileratio as number || 0,
+                dashUniformValues?.u_mix as number || 0
+            ],
+            u_dash_scale: [
+                dashUniformValues?.u_crossfade_from as number || 0,
+                dashUniformValues?.u_crossfade_to as number || 0,
+                painter.lineAtlas.width,
+                painter.lineAtlas.height
+            ],
+            u_factors0: factors0,
+            u_factors1: factors1
+        }, packing);
 
         const color = layer.paint.get('line-color').constantOr(Color.transparent);
         const constantWidth = width.constantOr(1);
         const floorwidth = (layer.paint as any).get('line-floorwidth').constantOr(constantWidth);
-        const propsData = new Float32Array(20);
-        propsData.set(getColorData(color), 0);
-        propsData.set([
-            layer.paint.get('line-blur').constantOr(0),
-            opacity.constantOr(1),
-            layer.paint.get('line-gap-width').constantOr(0),
-            constantWidth
-        ], 4);
-        propsData.set([layer.paint.get('line-offset').constantOr(0), floorwidth, layerOpacity, 0], 8);
-        if (dashed) {
-            propsData.set([0, dashFrom.y, dashFrom.height, dashFrom.width], 12);
-            propsData.set([0, dashTo.y, dashTo.height, dashTo.width], 16);
-        }
+        const layerData = LINE_LAYER_UNIFORM_BLOCK.pack({
+            u_color: getColorData(color),
+            u_style0: [
+                layer.paint.get('line-blur').constantOr(0),
+                opacity.constantOr(1),
+                layer.paint.get('line-gap-width').constantOr(0),
+                constantWidth
+            ],
+            u_style1: [layer.paint.get('line-offset').constantOr(0), floorwidth, layerOpacity, 0],
+            u_dash_from: dashed ? [0, dashFrom.y, dashFrom.height, dashFrom.width] : [0, 0, 0, 0],
+            u_dash_to: dashed ? [0, dashTo.y, dashTo.height, dashTo.width] : [0, 0, 0, 0]
+        }, packing);
 
         const vertexBuffers = [bucket.layoutVertexBuffer, ...attributes.map((attribute) => attribute.vertexBuffer)];
         for (const segment of bucket.segments.get()) {
             const vertexArray = getVertexArray(backend.device, `${pipeline.id}-${segment.vertexOffset}`, shaderLayout, vertexBuffers, bucket.indexBuffer, segment.vertexOffset);
-            const drawable = backend.writeUniforms(drawableData);
-            const props = backend.writeUniforms(propsData);
+            const tileUniforms = backend.writeUniforms(tileData);
+            const layerUniforms = backend.writeUniforms(layerData);
             const depth = 1 - ((1 + painter.currentLayer) * painter.numSublayers) * painter.depthEpsilon;
             backend.getRenderPass().setParameters({viewport: [0, 0, painter.width, painter.height, depth, depth]});
             drawIndexed(pipeline, backend.getRenderPass(), vertexArray, segment, {
-                Drawable: drawable,
-                Props: props,
+                Tile: tileUniforms,
+                Layer: layerUniforms,
                 ...(atlas ? {DashSampler: atlas.sampler, DashTexture: atlas.texture} : {})
             });
         }

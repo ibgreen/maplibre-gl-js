@@ -3,6 +3,7 @@ import {Color} from '@maplibre/maplibre-gl-style-spec';
 import {translatePosition} from '../util/util.ts';
 import {createBufferLayout, drawIndexed, getVertexArray} from './luma_resources.ts';
 import type {LumaRendererBackend} from './luma_renderer_backend.ts';
+import {defineUniformBlock, type UniformPacking} from './uniform_abi.ts';
 
 import type {AttributeShaderType, BufferLayout, RenderPipeline, ShaderLayout} from '@luma.gl/core';
 import type {FillBucket} from '../data/bucket/fill_bucket.ts';
@@ -26,6 +27,19 @@ const SHADER_NAMES: Record<string, string> = {
     'fill-outline-color': 'outline_color'
 };
 
+const FILL_TILE_UNIFORM_BLOCK = defineUniformBlock('tile', {
+    u_matrix: 'mat4x4<f32>',
+    u_translate: 'vec2<f32>',
+    u_drawable_padding: 'vec2<f32>',
+    u_factors: 'vec4<f32>'
+} as const);
+
+const FILL_LAYER_UNIFORM_BLOCK = defineUniformBlock('layer', {
+    u_color: 'vec4<f32>',
+    u_outline_color: 'vec4<f32>',
+    u_values: 'vec4<f32>'
+} as const);
+
 type FillPipeline = {pipeline: RenderPipeline; shaderLayout: ShaderLayout};
 
 const pipelineCaches = new WeakMap<LumaRendererBackend, globalThis.Map<string, FillPipeline>>();
@@ -40,7 +54,7 @@ function getGLSLAttributeType(attribute: PaintAttribute): string {
     return attribute.kind === 'composite' ? 'vec2' : 'float';
 }
 
-function createShaderLayout(attributes: PaintAttribute[]): ShaderLayout {
+function createShaderLayout(attributes: PaintAttribute[], packing: UniformPacking): ShaderLayout {
     return {
         attributes: [
             {name: 'a_pos', location: 0, type: 'vec2<i32>'},
@@ -51,8 +65,8 @@ function createShaderLayout(attributes: PaintAttribute[]): ShaderLayout {
             }))
         ],
         bindings: [
-            {name: 'Drawable', type: 'uniform', group: 0, location: 0},
-            {name: 'Props', type: 'uniform', group: 0, location: 1}
+            FILL_TILE_UNIFORM_BLOCK.getBinding(packing),
+            FILL_LAYER_UNIFORM_BLOCK.getBinding(packing)
         ]
     };
 }
@@ -73,11 +87,11 @@ function createEvaluation(attribute: PaintAttribute, language: 'glsl' | 'wgsl'):
     }
     if (attribute.valueType === 'color') {
         return attribute.kind === 'composite' ?
-            `${shaderName} = mix(decodeColor(input.${attribute.name}.xy), decodeColor(input.${attribute.name}.zw), drawable.${factor});` :
+            `${shaderName} = mix(decodeColor(input.${attribute.name}.xy), decodeColor(input.${attribute.name}.zw), tile.u_${factor});` :
             `${shaderName} = decodeColor(input.${attribute.name});`;
     }
     return attribute.kind === 'composite' ?
-        `${shaderName} = mix(input.${attribute.name}.x, input.${attribute.name}.y, drawable.${factor});` :
+        `${shaderName} = mix(input.${attribute.name}.x, input.${attribute.name}.y, tile.u_${factor});` :
         `${shaderName} = input.${attribute.name};`;
 }
 
@@ -88,12 +102,8 @@ function createGLSL(attributes: PaintAttribute[], outline: boolean): {vertex: st
     return {
         vertex: `#version 300 es
 precision highp float;
-layout(std140) uniform Drawable {
-    mat4 u_matrix; vec2 u_translate; vec2 u_drawable_padding; vec4 u_factors;
-};
-layout(std140) uniform Props {
-    vec4 u_color; vec4 u_outline_color; vec4 u_values;
-};
+${FILL_TILE_UNIFORM_BLOCK.glslDeclaration}
+${FILL_LAYER_UNIFORM_BLOCK.glslDeclaration}
 layout(location = 0) in ivec2 a_pos;
 ${declarations}
 out vec4 v_color;
@@ -123,12 +133,8 @@ function createWGSL(attributes: PaintAttribute[], outline: boolean): string {
         `@location(${ATTRIBUTE_LOCATIONS[attribute.property]}) ${attribute.name}: ${getAttributeType(attribute)}`).join(',\n    ');
     const evaluations = attributes.map((attribute) => createEvaluation(attribute, 'wgsl')).join('\n    ');
     return `
-struct DrawableUniforms {
-    matrix: mat4x4<f32>, translate: vec2<f32>, padding: vec2<f32>, factors: vec4<f32>
-};
-struct PropsUniforms { color: vec4<f32>, outlineColor: vec4<f32>, values: vec4<f32> };
-@group(0) @binding(0) var<uniform> drawable: DrawableUniforms;
-@group(0) @binding(1) var<uniform> props: PropsUniforms;
+${FILL_TILE_UNIFORM_BLOCK.wgslDeclaration}
+${FILL_LAYER_UNIFORM_BLOCK.wgslDeclaration}
 struct VertexInput {
     @location(0) a_pos: vec2<i32>${attributeFields ? `,\n    ${attributeFields}` : ''}
 };
@@ -140,12 +146,12 @@ fn unpackFloat(packedValue: f32) -> vec2<f32> {
 fn decodeColor(encodedColor: vec2<f32>) -> vec4<f32> { return vec4<f32>(unpackFloat(encodedColor.x), unpackFloat(encodedColor.y)) / 255.0; }
 @vertex fn vertexMain(input: VertexInput) -> VertexOutput {
     var output: VertexOutput;
-    var color = props.color; var outline_color = props.outlineColor; var opacity = props.values.x;
+    var color = layer.u_color; var outline_color = layer.u_outline_color; var opacity = layer.u_values.x;
     ${evaluations}
-    var position = drawable.matrix * vec4<f32>(vec2<f32>(input.a_pos) + drawable.translate, 0.0, 1.0);
+    var position = tile.u_matrix * vec4<f32>(vec2<f32>(input.a_pos) + tile.u_translate, 0.0, 1.0);
     position.z = (position.z + position.w) * 0.5;
     output.position = position;
-    output.color = ${outline ? 'outline_color' : 'color'} * opacity * props.values.y;
+    output.color = ${outline ? 'outline_color' : 'color'} * opacity * layer.u_values.y;
     return output;
 }
 @fragment fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> { return input.color; }
@@ -163,7 +169,8 @@ function getPipeline(backend: LumaRendererBackend, attributes: PaintAttribute[],
     if (cached) return cached;
 
     const device = backend.device;
-    const shaderLayout = createShaderLayout(attributes);
+    const packing = device.type === 'webgpu' ? 'wgsl-uniform' : 'std140';
+    const shaderLayout = createShaderLayout(attributes, packing);
     let vertexShader;
     let fragmentShader;
     if (device.type === 'webgpu') {
@@ -223,17 +230,19 @@ function drawFillPart(
     opaque: boolean
 ): void {
     const backend = painter.rendererBackend as LumaRendererBackend;
+    const packing = backend.device.type === 'webgpu' ? 'wgsl-uniform' : 'std140';
     const fillColor = layer.paint.get('fill-color').constantOr(Color.transparent);
     const outlineColor = layer.paint.get('fill-outline-color').constantOr(null) || fillColor;
-    const propsData = new Float32Array(12);
-    propsData.set(getColorData(fillColor), 0);
-    propsData.set(getColorData(outlineColor), 4);
-    propsData.set([
-        layer.paint.get('fill-opacity').constantOr(1),
-        layer.paint.get('fill-layer-opacity'),
-        0,
-        0
-    ], 8);
+    const layerData = FILL_LAYER_UNIFORM_BLOCK.pack({
+        u_color: getColorData(fillColor),
+        u_outline_color: getColorData(outlineColor),
+        u_values: [
+            layer.paint.get('fill-opacity').constantOr(1),
+            layer.paint.get('fill-layer-opacity'),
+            0,
+            0
+        ]
+    }, packing);
 
     for (const coordinate of coordinates) {
         const tile = tileManager.getTile(coordinate);
@@ -250,22 +259,26 @@ function drawFillPart(
         const {pipeline, shaderLayout} = getPipeline(backend, attributes, outline, opaque);
         const translation = translatePosition(painter.transform, tile, layer.paint.get('fill-translate'), layer.paint.get('fill-translate-anchor'));
         const projectionData = painter.transform.getProjectionData({overscaledTileID: coordinate, applyGlobeMatrix: false, applyTerrainMatrix: false});
-        const drawableData = new Float32Array(24);
-        drawableData.set(projectionData.mainMatrix, 0);
-        drawableData.set(translation, 16);
+        const factors = [0, 0, 0, 0];
         for (const attribute of attributes) {
             const propertyIndex = FILL_PROPERTIES.indexOf(attribute.property as typeof FILL_PROPERTIES[number]);
-            if (propertyIndex >= 0) drawableData[20 + propertyIndex] = attribute.interpolationFactor;
+            if (propertyIndex >= 0) factors[propertyIndex] = attribute.interpolationFactor;
         }
+        const tileData = FILL_TILE_UNIFORM_BLOCK.pack({
+            u_matrix: projectionData.mainMatrix,
+            u_translate: translation,
+            u_drawable_padding: [0, 0],
+            u_factors: factors
+        }, packing);
         const vertexBuffers = [bucket.layoutVertexBuffer, ...attributes.map((attribute) => attribute.vertexBuffer)];
         for (const segment of segments.get()) {
             const vertexArray = getVertexArray(backend.device, `${pipeline.id}-${segment.vertexOffset}`, shaderLayout, vertexBuffers, indexBuffer, segment.vertexOffset);
-            const drawable = backend.writeUniforms(drawableData);
-            const props = backend.writeUniforms(propsData);
+            const tileUniforms = backend.writeUniforms(tileData);
+            const layerUniforms = backend.writeUniforms(layerData);
             const sublayer = outline ? 2 : 1;
             const depth = 1 - ((1 + painter.currentLayer) * painter.numSublayers + sublayer) * painter.depthEpsilon;
             backend.getRenderPass().setParameters({viewport: [0, 0, painter.width, painter.height, depth, depth]});
-            drawIndexed(pipeline, backend.getRenderPass(), vertexArray, segment, {Drawable: drawable, Props: props}, outline ? 2 : 3);
+            drawIndexed(pipeline, backend.getRenderPass(), vertexArray, segment, {Tile: tileUniforms, Layer: layerUniforms}, outline ? 2 : 3);
         }
     }
 }
