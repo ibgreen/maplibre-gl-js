@@ -115,7 +115,7 @@ async function renderMap(): Promise<void> {
         await nextMap.once('load');
         if (generation !== renderGeneration) return;
         const rendererLabel = rendererSelect.selectedOptions[0]?.textContent || renderer;
-        setStatus('ready', rendererLabel, `${basemapSelect.selectedOptions[0]?.textContent} rendered with ${rendererLabel}`);
+        setStatus('ready', 'Ready', `${basemapSelect.selectedOptions[0]?.textContent} rendered with ${rendererLabel}`);
     } catch (error) {
         if (generation !== renderGeneration) return;
         setStatus('error', 'Initialization failed', error instanceof Error ? error.message : String(error));

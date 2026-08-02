@@ -49,7 +49,7 @@
 <body>
 <div id="map"></div>
 <div id="demo-controls" aria-label="Map renderer controls">
-    <strong class="demo-title">MapLibre graphics modernization · luma.gl Phase 5.1 evaluation</strong>
+    <strong class="demo-title">MapLibre DrawFunctions → luma.gl/core</strong>
     <label>
         CARTO basemap
         <select id="basemap-select">
@@ -251,7 +251,7 @@
         map.once('load').then(() => {
             if (window.lumaTestMap !== map) return;
             const actualRenderer = renderer === 'maplibre' ? 'Classic WebGL' : `luma ${map.painter.rendererBackend.device.type === 'webgpu' ? 'WebGPU' : 'WebGL2'}`;
-            status.textContent = actualRenderer;
+            status.textContent = 'Ready';
             status.title = `${basemapSelect.selectedOptions[0].textContent} rendered with ${actualRenderer}`;
             status.dataset.state = 'ready';
         });
