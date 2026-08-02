@@ -24,7 +24,7 @@ import type {
 } from '../bucket.ts';
 
 import type {FillExtrusionStyleLayer} from '../../style/style_layer/fill_extrusion_style_layer.ts';
-import type {Context} from '../../webgl/context.ts';
+import type {RenderUploadContext} from '../../render/upload_context.ts';
 import type {IndexBuffer} from '../../webgl/index_buffer.ts';
 import type {VertexBuffer} from '../../webgl/vertex_buffer.ts';
 import type Point from '@mapbox/point-geometry';
@@ -150,7 +150,7 @@ export class FillExtrusionBucket implements Bucket {
         return !this.uploaded || this.programConfigurations.needsUpload;
     }
 
-    upload(context: Context): void {
+    upload(context: RenderUploadContext): void {
         if (!this.uploaded) {
             this.layoutVertexBuffer = context.createVertexBuffer(this.layoutVertexArray, layoutAttributes);
             this.centroidVertexBuffer = context.createVertexBuffer(this.centroidVertexArray, centroidAttributes.members, true);

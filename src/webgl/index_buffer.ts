@@ -2,7 +2,7 @@
 import type {StructArray} from '../util/struct_array.ts';
 import type {TriangleIndexArray, LineIndexArray, LineStripIndexArray} from '../data/index_array_type.ts';
 import type {Context} from './context.ts';
-import type {BackendBuffer} from './context.ts';
+import type {BackendBuffer} from '../render/upload_context.ts';
 
 type BackendVertexArray = {destroy(): void};
 

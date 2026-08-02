@@ -6,7 +6,7 @@ import type {
 
 import type {Program} from './program.ts';
 import type {Context} from './context.ts';
-import type {BackendBuffer} from './context.ts';
+import type {BackendBuffer} from '../render/upload_context.ts';
 
 /**
  * An Enum for AttributeType

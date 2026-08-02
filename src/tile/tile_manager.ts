@@ -20,6 +20,7 @@ import {MapSourceDataEvent} from '../ui/events.ts';
 
 import type Point from '@mapbox/point-geometry';
 import type {Context} from '../webgl/context.ts';
+import type {RenderUploadContext} from '../render/upload_context.ts';
 import type {Source} from '../source/source.ts';
 import type {Map} from '../ui/map.ts';
 import type {Style} from '../style/style.ts';
@@ -234,7 +235,7 @@ export class TileManager extends Evented {
      *
      * @internal
      */
-    prepareLuma(context: Context): void {
+    prepareLuma(context: RenderUploadContext): void {
         if (this._source.prepare) {
             this._source.prepare();
         }

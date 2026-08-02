@@ -15,21 +15,7 @@ import type {
     StructArrayMember
 } from '../util/struct_array.ts';
 import type {Color} from '@maplibre/maplibre-gl-style-spec';
-
-/** Minimal backend buffer used by shared bucket resource wrappers. */
-export type BackendBuffer = {
-    write(data: ArrayBufferLike | ArrayBufferView, byteOffset?: number): void;
-    destroy(): void;
-};
-
-/** Minimal device surface needed while uploading shared bucket arrays. */
-export type BackendDevice = {
-    createBuffer(props: {
-        data?: ArrayBuffer | ArrayBufferView;
-        usage?: number;
-        indexType?: 'uint16';
-    }): BackendBuffer;
-};
+import type {BackendDevice, RenderUploadContext} from '../render/upload_context.ts';
 
 type ClearArgs = {
     color?: Color;
@@ -41,7 +27,7 @@ type ClearArgs = {
  * @internal
  * A webgl wrapper class to allow injection, mocking and abstraction
  */
-export class Context {
+export class Context implements RenderUploadContext {
     gl: WebGL2RenderingContext;
     device: BackendDevice | null;
 

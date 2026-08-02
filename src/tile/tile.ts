@@ -24,6 +24,7 @@ import type {AlphaImage} from '../util/image.ts';
 import type {ImageAtlas} from '../render/image_atlas.ts';
 import type {ImageManager} from '../render/image_manager.ts';
 import type {Context} from '../webgl/context.ts';
+import type {RenderUploadContext} from '../render/upload_context.ts';
 import type {OverscaledTileID} from './tile_id.ts';
 import type {Framebuffer} from '../webgl/framebuffer.ts';
 import type {IReadonlyTransform} from '../geo/transform_interface.ts';
@@ -403,7 +404,7 @@ export class Tile {
      *
      * @internal
      */
-    uploadLuma(context: Context): void {
+    uploadLuma(context: RenderUploadContext): void {
         for (const id in this.buckets) {
             const bucket = this.buckets[id];
             if ((bucket instanceof CircleBucket || bucket instanceof FillBucket || bucket instanceof LineBucket || bucket instanceof SymbolBucket) && bucket.uploadPending()) {

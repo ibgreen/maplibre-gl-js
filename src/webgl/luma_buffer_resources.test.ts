@@ -1,7 +1,8 @@
 import {describe, expect, test, vi} from 'vitest';
 
 import {TriangleIndexArray, StructArrayLayout3i6} from '../data/array_types.g.ts';
-import {Context, type BackendDevice} from './context.ts';
+import {Context} from './context.ts';
+import type {BackendDevice} from '../render/upload_context.ts';
 import {IndexBuffer} from './index_buffer.ts';
 import {VertexBuffer} from './vertex_buffer.ts';
 import {createNullGL} from '../util/test/null_gl.ts';

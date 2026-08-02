@@ -47,7 +47,7 @@ import type {
 import type {CollisionBoxArray, CollisionBox, SymbolInstance} from '../array_types.g.ts';
 import type {StructArray, StructArrayMember, ViewType} from '../../util/struct_array.ts';
 import type {SymbolStyleLayer} from '../../style/style_layer/symbol_style_layer.ts';
-import type {Context} from '../../webgl/context.ts';
+import type {RenderUploadContext} from '../../render/upload_context.ts';
 import type {IndexBuffer} from '../../webgl/index_buffer.ts';
 import type {VertexBuffer} from '../../webgl/vertex_buffer.ts';
 import type {SymbolQuad} from '../../symbol/quads.ts';
@@ -198,7 +198,7 @@ export class SymbolBuffers {
             this.opacityVertexArray.length === 0;
     }
 
-    upload(context: Context, dynamicIndexBuffer: boolean, upload?: boolean, update?: boolean): void {
+    upload(context: RenderUploadContext, dynamicIndexBuffer: boolean, upload?: boolean, update?: boolean): void {
         if (this.isEmpty()) {
             return;
         }
@@ -261,7 +261,7 @@ class CollisionBuffers {
         this.collisionVertexArray = new CollisionVertexArray();
     }
 
-    upload(context: Context): void {
+    upload(context: RenderUploadContext): void {
         this.layoutVertexBuffer = context.createVertexBuffer(this.layoutVertexArray, this.layoutAttributes);
         this.indexBuffer = context.createIndexBuffer(this.indexArray);
         this.collisionVertexBuffer = context.createVertexBuffer(this.collisionVertexArray, collisionVertexAttributes.members, true);
@@ -581,7 +581,7 @@ export class SymbolBucket implements Bucket {
         return !this.uploaded || this.text.programConfigurations.needsUpload || this.icon.programConfigurations.needsUpload;
     }
 
-    upload(context: Context): void {
+    upload(context: RenderUploadContext): void {
         if (!this.uploaded && this.hasDebugData()) {
             this.textCollisionBox.upload(context);
             this.iconCollisionBox.upload(context);
