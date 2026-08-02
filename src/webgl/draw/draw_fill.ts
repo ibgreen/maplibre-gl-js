@@ -2,11 +2,10 @@ import {Color} from '@maplibre/maplibre-gl-style-spec';
 import {DepthMode} from '../depth_mode.ts';
 import {CullFaceMode} from '../cull_face_mode.ts';
 import {
-    fillUniformValues,
     fillPatternUniformValues,
-    fillOutlineUniformValues,
     fillOutlinePatternUniformValues
 } from '../program/fill_program.ts';
+import {fillOutlineUniformValues, fillUniformValues} from '../../render/fill_uniforms.ts';
 import {updatePatternPositionsInProgram} from '../../render/update_pattern_positions_in_program.ts';
 import {translatePosition} from '../../util/util.ts';
 import {drawLayerOpacity, prepareDrawLayerOpacity} from './draw_layer_opacity.ts';

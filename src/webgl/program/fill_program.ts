@@ -1,4 +1,5 @@
 import {patternUniformValues} from './pattern.ts';
+import {fillOutlineUniformValues, fillUniformValues} from '../../render/fill_uniforms.ts';
 import {
     Uniform1i,
     Uniform1f,
@@ -82,19 +83,8 @@ const fillPatternUniformValues = (
     translate: [number, number]
 ): UniformValues<FillPatternUniformsType> => extend(
     patternUniformValues(crossfade, painter, tile),
-    {
-        'u_fill_translate': translate,
-    }
+    fillUniformValues(translate)
 );
-
-const fillUniformValues = (translate: [number, number]): UniformValues<FillUniformsType> => ({
-    'u_fill_translate': translate,
-});
-
-const fillOutlineUniformValues = (drawingBufferSize: [number, number], translate: [number, number]): UniformValues<FillOutlineUniformsType> => ({
-    'u_world': drawingBufferSize,
-    'u_fill_translate': translate,
-});
 
 const fillOutlinePatternUniformValues = (
     painter: Painter,
@@ -103,10 +93,8 @@ const fillOutlinePatternUniformValues = (
     drawingBufferSize: [number, number],
     translate: [number, number]
 ): UniformValues<FillOutlinePatternUniformsType> => extend(
-    fillPatternUniformValues(painter, crossfade, tile, translate),
-    {
-        'u_world': drawingBufferSize
-    }
+    patternUniformValues(crossfade, painter, tile),
+    fillOutlineUniformValues(drawingBufferSize, translate)
 );
 
 export {
@@ -114,8 +102,6 @@ export {
     fillPatternUniforms,
     fillOutlineUniforms,
     fillOutlinePatternUniforms,
-    fillUniformValues,
     fillPatternUniformValues,
-    fillOutlineUniformValues,
     fillOutlinePatternUniformValues
 };
