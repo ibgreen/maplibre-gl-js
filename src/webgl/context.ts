@@ -29,6 +29,7 @@ type ClearArgs = {
  */
 export class Context implements RenderUploadContext {
     gl: WebGL2RenderingContext;
+    /** Optional backend device used when luma WebGL reuses this state wrapper. */
     device: BackendDevice | null;
 
     currentNumAttributes: number;

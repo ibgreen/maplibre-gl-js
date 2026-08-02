@@ -1,14 +1,9 @@
 import {Color} from '@maplibre/maplibre-gl-style-spec';
 
-import {
-    fillLayerUniformValues,
-    fillTileUniformValues,
-    fillUniformBlockTypes
-} from '../render/fill_uniforms.ts';
 import {translatePosition} from '../util/util.ts';
 import {createBufferLayout, drawIndexed, getVertexArray} from './luma_resources.ts';
 import type {LumaRendererBackend} from './luma_renderer_backend.ts';
-import {defineUniformBlock, type UniformPacking} from '../render/uniform_abi.ts';
+import {defineUniformBlock, type UniformPacking} from './uniform_abi.ts';
 
 import type {AttributeShaderType, BufferLayout, RenderPipeline, ShaderLayout} from '@luma.gl/core';
 import type {FillBucket} from '../data/bucket/fill_bucket.ts';
@@ -32,9 +27,18 @@ const SHADER_NAMES: Record<string, string> = {
     'fill-outline-color': 'outline_color'
 };
 
-const FILL_TILE_UNIFORM_BLOCK = defineUniformBlock('tile', fillUniformBlockTypes.tile);
+const FILL_TILE_UNIFORM_BLOCK = defineUniformBlock('tile', {
+    u_matrix: 'mat4x4<f32>',
+    u_translate: 'vec2<f32>',
+    u_drawable_padding: 'vec2<f32>',
+    u_factors: 'vec4<f32>'
+} as const);
 
-const FILL_LAYER_UNIFORM_BLOCK = defineUniformBlock('layer', fillUniformBlockTypes.layer);
+const FILL_LAYER_UNIFORM_BLOCK = defineUniformBlock('layer', {
+    u_color: 'vec4<f32>',
+    u_outline_color: 'vec4<f32>',
+    u_values: 'vec4<f32>'
+} as const);
 
 type FillPipeline = {pipeline: RenderPipeline; shaderLayout: ShaderLayout};
 
@@ -212,6 +216,10 @@ function getPipeline(backend: LumaRendererBackend, attributes: PaintAttribute[],
     return result;
 }
 
+function getColorData(color: Color): [number, number, number, number] {
+    return [color.r, color.g, color.b, color.a];
+}
+
 function drawFillPart(
     painter: Painter,
     tileManager: TileManager,
@@ -225,12 +233,16 @@ function drawFillPart(
     const packing = backend.device.type === 'webgpu' ? 'wgsl-uniform' : 'std140';
     const fillColor = layer.paint.get('fill-color').constantOr(Color.transparent);
     const outlineColor = layer.paint.get('fill-outline-color').constantOr(null) || fillColor;
-    const layerData = FILL_LAYER_UNIFORM_BLOCK.pack(fillLayerUniformValues(
-        fillColor,
-        outlineColor,
-        layer.paint.get('fill-opacity').constantOr(1),
-        layer.paint.get('fill-layer-opacity')
-    ), packing);
+    const layerData = FILL_LAYER_UNIFORM_BLOCK.pack({
+        u_color: getColorData(fillColor),
+        u_outline_color: getColorData(outlineColor),
+        u_values: [
+            layer.paint.get('fill-opacity').constantOr(1),
+            layer.paint.get('fill-layer-opacity'),
+            0,
+            0
+        ]
+    }, packing);
 
     for (const coordinate of coordinates) {
         const tile = tileManager.getTile(coordinate);
@@ -252,11 +264,12 @@ function drawFillPart(
             const propertyIndex = FILL_PROPERTIES.indexOf(attribute.property as typeof FILL_PROPERTIES[number]);
             if (propertyIndex >= 0) factors[propertyIndex] = attribute.interpolationFactor;
         }
-        const tileData = FILL_TILE_UNIFORM_BLOCK.pack(fillTileUniformValues(
-            projectionData.mainMatrix as Float32Array,
-            translation,
-            factors
-        ), packing);
+        const tileData = FILL_TILE_UNIFORM_BLOCK.pack({
+            u_matrix: projectionData.mainMatrix,
+            u_translate: translation,
+            u_drawable_padding: [0, 0],
+            u_factors: factors
+        }, packing);
         const vertexBuffers = [bucket.layoutVertexBuffer, ...attributes.map((attribute) => attribute.vertexBuffer)];
         for (const segment of segments.get()) {
             const vertexArray = getVertexArray(backend.device, `${pipeline.id}-${segment.vertexOffset}`, shaderLayout, vertexBuffers, indexBuffer, segment.vertexOffset);

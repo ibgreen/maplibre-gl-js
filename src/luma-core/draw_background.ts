@@ -3,13 +3,12 @@ import type {RenderPipeline, ShaderLayout, Texture, Sampler} from '@luma.gl/core
 import {coveringTiles} from '../geo/projection/covering_tiles.ts';
 import {
     backgroundPatternUniformValues,
-    backgroundUniformBlockTypes,
     backgroundUniformValues
 } from '../render/background_uniforms.ts';
 import {premultiplyAlpha} from '../util/image.ts';
 import {drawIndexed, getVertexArray} from './luma_resources.ts';
 import type {LumaRendererBackend} from './luma_renderer_backend.ts';
-import {defineUniformBlock, type UniformPacking} from '../render/uniform_abi.ts';
+import {defineUniformBlock, type UniformPacking} from './uniform_abi.ts';
 
 import type {Painter, RenderOptions} from '../render/painter.ts';
 import type {ImageManager} from '../render/image_manager.ts';
@@ -17,13 +16,30 @@ import type {BackgroundStyleLayer} from '../style/style_layer/background_style_l
 import type {TileManager} from '../tile/tile_manager.ts';
 import type {OverscaledTileID} from '../tile/tile_id.ts';
 
-const BACKGROUND_TILE_UNIFORM_BLOCK = defineUniformBlock('tile', backgroundUniformBlockTypes.solid.tile);
+const BACKGROUND_TILE_UNIFORM_BLOCK = defineUniformBlock('tile', {
+    u_matrix: 'mat4x4<f32>'
+} as const);
 
-const BACKGROUND_LAYER_UNIFORM_BLOCK = defineUniformBlock('layer', backgroundUniformBlockTypes.solid.layer);
+const BACKGROUND_LAYER_UNIFORM_BLOCK = defineUniformBlock('layer', {
+    u_color: 'vec4<f32>',
+    u_opacity_padding: 'vec4<f32>'
+} as const);
 
-const BACKGROUND_PATTERN_TILE_UNIFORM_BLOCK = defineUniformBlock('tile', backgroundUniformBlockTypes.pattern.tile);
+const BACKGROUND_PATTERN_TILE_UNIFORM_BLOCK = defineUniformBlock('tile', {
+    u_matrix: 'mat4x4<f32>',
+    u_pixel_coord_upper: 'vec2<f32>',
+    u_pixel_coord_lower: 'vec2<f32>',
+    u_tile_units_to_pixels_padding: 'vec4<f32>'
+} as const);
 
-const BACKGROUND_PATTERN_LAYER_UNIFORM_BLOCK = defineUniformBlock('layer', backgroundUniformBlockTypes.pattern.layer);
+const BACKGROUND_PATTERN_LAYER_UNIFORM_BLOCK = defineUniformBlock('layer', {
+    u_pattern_a: 'vec4<f32>',
+    u_pattern_b: 'vec4<f32>',
+    u_pattern_sizes: 'vec4<f32>',
+    u_scale_mix_opacity: 'vec4<f32>',
+    u_texsize: 'vec2<f32>',
+    u_props_padding: 'vec2<f32>'
+} as const);
 
 function createBackgroundShaderLayout(pattern: boolean, packing: UniformPacking): ShaderLayout {
     const tileUniformBlock = pattern ? BACKGROUND_PATTERN_TILE_UNIFORM_BLOCK : BACKGROUND_TILE_UNIFORM_BLOCK;

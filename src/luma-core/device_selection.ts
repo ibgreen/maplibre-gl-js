@@ -1,6 +1,11 @@
 import type {LumaDeviceType} from './index.ts';
 
-/** Selects a device with the renderer's strict explicit and automatic fallback policy. */
+/**
+ * Selects a device with strict explicit modes and WebGPU-to-WebGL2 fallback in
+ * automatic mode. Aborting initialization prevents the fallback attempt.
+ *
+ * @internal
+ */
 export async function selectLumaDevice<Device>(
     deviceType: LumaDeviceType,
     createDevice: (deviceType: Exclude<LumaDeviceType, 'auto'>) => Promise<Device>,

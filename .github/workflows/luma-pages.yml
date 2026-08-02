@@ -4,7 +4,7 @@ on:
   push:
     branches:
       - main
-      - codex/luma-core-draw-functions
+      - codex/luma-uniform-abi
     paths:
       - .github/workflows/luma-pages.yml
       - demo/luma-pages/**

@@ -16,18 +16,39 @@ export type MapRenderer = Readonly<{
     readonly __maplibre_renderer_factory_brand: never;
 }>;
 
+/**
+ * Inputs available while an experimental renderer initializes.
+ *
+ * @internal
+ */
 export type RendererFactoryOptions = {
+    /** Canvas that the renderer must present into. */
     canvas: HTMLCanvasElement;
+    /** WebGL context preferences supplied through the map options. */
     canvasContextAttributes: WebGLContextAttributes;
+    /** Aborted when initialization is superseded or the map is removed. */
     signal: AbortSignal;
 };
 
+/**
+ * Resources returned by a renderer factory after initialization.
+ *
+ * @internal
+ */
 export type RendererBackendInitialization = {
+    /** WebGL context used by legacy code, or `null` for a context-free backend. */
     webGLContext: WebGL2RenderingContext | null;
+    /** Owner of the selected renderer's GPU lifecycle. */
     backend: RendererBackend;
+    /** Draw table implemented by the selected renderer. */
     drawFunctions: DrawFunctions;
 };
 
+/**
+ * Factory hidden behind the opaque {@link MapRenderer} value.
+ *
+ * @internal
+ */
 export type RendererBackendFactory = {
     initialize: (options: RendererFactoryOptions) => RendererBackendInitialization | Promise<RendererBackendInitialization>;
 };
@@ -38,18 +59,29 @@ export type RendererBackendFactory = {
  * @internal
  */
 export interface RendererBackend {
+    /** Stable discriminator for backend-specific code that has not yet crossed this seam. */
     readonly type: 'webgl' | 'luma';
-    readonly device: unknown | null;
+    /** Buffer upload surface, or `null` when the legacy WebGL context provides it. */
     readonly uploadContext: RenderUploadContext | null;
+    /** Resolves with a device-loss error, or `null` when loss uses WebGL DOM events. */
     readonly lost: Promise<Error> | null;
+    /** Whether the backend can render stencil clipping masks for tiled sources. */
     supportsTileClipping(): boolean;
+    /** Whether the backend can render layer stacks into intermediate textures. */
     supportsRenderToTexture(): boolean;
+    /** Whether the backend supports globe projection. */
     supportsGlobe(): boolean;
+    /** Whether the backend supports terrain rendering. */
     supportsTerrain(): boolean;
+    /** Prepares visible tile resources before layer drawing starts. */
     prepareTileManager(tileManager: TileManager, painter: Painter): void;
+    /** Resizes the backend drawing buffer. */
     resize(width: number, height: number, pixelRatio: number): void;
+    /** Opens and clears the render work for one frame. */
     beginFrame(clearColor: Color): void;
+    /** Ends and submits the render work for one frame. */
     endFrame(): void;
+    /** Releases all resources owned by the backend. */
     destroy(): void;
 }
 

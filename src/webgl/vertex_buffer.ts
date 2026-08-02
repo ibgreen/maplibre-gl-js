@@ -32,9 +32,12 @@ export class VertexBuffer {
     itemSize: number;
     dynamicDraw: boolean;
     context: Context | null;
+    /** Optional backend device used to replace the luma buffer after repacking. */
     private device: BackendDevice | null;
     buffer: WebGLBuffer | null;
+    /** Backend buffer used by luma instead of a directly managed WebGL buffer. */
     lumaBuffer: BackendBuffer | null;
+    /** Whether one-byte vertices are expanded to WebGPU's minimum vertex stride. */
     private lumaVertexBytePadding: boolean;
 
     /**

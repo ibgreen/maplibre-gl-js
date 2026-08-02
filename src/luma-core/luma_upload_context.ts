@@ -8,6 +8,7 @@ import {VertexBuffer} from '../webgl/vertex_buffer.ts';
 
 /** Backend-neutral upload context backed directly by a luma device. */
 export class LumaUploadContext implements RenderUploadContext {
+    /** Narrow device view consumed by shared buffer wrappers. */
     readonly device: BackendDevice;
 
     /** Creates an upload context that owns no WebGL state. */

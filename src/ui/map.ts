@@ -599,9 +599,13 @@ export class Map extends Evented<MapEventType> {
     terrain: Terrain;
     style: Style;
     painter: Painter;
+    /** Experimental renderer retained so WebGL context restoration can recreate it. */
     _renderer: MapRenderer | undefined;
+    /** Cancels renderer initialization when it is superseded or the map is removed. */
     _rendererInitializationAbortController: AbortController | null = null;
+    /** Test-observable completion of asynchronous renderer initialization. */
     _rendererInitializationPromise: Promise<void> | null = null;
+    /** Last style request received before the asynchronous painter exists. */
     _pendingStyle: {style: StyleSpecification | string | null; options?: StyleSwapOptions & StyleOptions} | null = null;
     _camera: Camera;
     _handlers: HandlerManager;
@@ -4080,6 +4084,10 @@ export class Map extends Evented<MapEventType> {
         this._canvas.style.height = `${height}px`;
     }
 
+    /**
+     * Creates the built-in painter synchronously or initializes an experimental
+     * renderer before applying resize and style work queued by the constructor.
+     */
     _setupPainter(renderer: MapRenderer | undefined = this._renderer): void {
 
         // Maplibre WebGL context requires alpha, depth and stencil buffers. It also forces premultipliedAlpha: true.
@@ -4121,6 +4129,7 @@ export class Map extends Evented<MapEventType> {
                 signal: abortController.signal
             }))
             .then((initialization) => {
+                // Initialization may finish after remove() or context restoration started a replacement.
                 if (abortController.signal.aborted || this._removed) {
                     initialization.backend.destroy();
                     return;

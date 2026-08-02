@@ -12,6 +12,12 @@ export type LumaDeviceType = 'auto' | 'webgl2' | 'webgpu';
 
 /** Options accepted by {@link createLumaRenderer}. */
 export type LumaRendererOptions = {
+    /**
+     * Preferred GPU API. `auto` tries WebGPU and falls back to WebGL2 only when
+     * initialization fails; explicit choices never fall back.
+     *
+     * @defaultValue 'auto'
+     */
     deviceType?: LumaDeviceType;
 };
 

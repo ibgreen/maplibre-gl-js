@@ -12,7 +12,7 @@ import {shaders} from '../shaders/shaders.ts';
 import {Program} from '../webgl/program.ts';
 import {programUniforms} from '../webgl/program/program_uniforms.ts';
 import {Context} from '../webgl/context.ts';
-import type {BackendDevice, RenderUploadContext} from './upload_context.ts';
+import type {RenderUploadContext} from './upload_context.ts';
 import {DepthMode} from '../webgl/depth_mode.ts';
 import {StencilMode} from '../webgl/stencil_mode.ts';
 import {ColorMode} from '../webgl/color_mode.ts';
@@ -90,9 +90,13 @@ export type RTTObject = {
  * Initialize a new painter object.
  */
 export class Painter {
+    /** Layer draw entry points supplied by the active renderer. */
     drawFunctions: DrawFunctions;
+    /** Frame lifecycle and capability surface for the active renderer. */
     rendererBackend: RendererBackend;
+    /** Legacy WebGL state wrapper; absent for context-free backends such as luma WebGPU. */
     context: Context | null;
+    /** Backend-neutral buffer upload surface used by buckets and tile meshes. */
     uploadContext: RenderUploadContext;
     transform: IReadonlyTransform;
     renderToTexture: IRenderToTexture;
@@ -168,7 +172,7 @@ export class Painter {
     constructor(gl: WebGL2RenderingContext | null, transform: IReadonlyTransform, drawFunctions: DrawFunctions = webglDrawFunctions, rendererBackend: RendererBackend = new WebGLRendererBackend()) {
         this.drawFunctions = drawFunctions;
         this.rendererBackend = rendererBackend;
-        this.context = gl ? new Context(gl, rendererBackend.device as BackendDevice | null) : null;
+        this.context = gl ? new Context(gl, rendererBackend.uploadContext?.device ?? null) : null;
         const uploadContext = rendererBackend.uploadContext ?? this.context;
         if (!uploadContext) throw new Error('The renderer did not provide a WebGL context or an upload context');
         this.uploadContext = uploadContext;

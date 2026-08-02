@@ -110,6 +110,7 @@ export class Tile {
     needsTerrainPrepare: boolean;
     abortController: AbortController;
     texture: any;
+    /** Decoded raster pixels retained for a non-WebGL backend upload. */
     rasterImage: HTMLImageElement | ImageBitmap | null;
     fbo: Framebuffer;
     demTexture: Texture;
@@ -136,7 +137,9 @@ export class Tile {
     rttObjects: Array<RTTObject | undefined>;
     rttFingerprint: {[sourceId:string]: string};
 
+    /** Latest feature-state revision applied to this tile's bucket arrays. */
     featureStateRevision: number;
+    /** Non-WebGL GPU resources whose lifetime follows this tile. */
     backendResources: Set<{destroy(): void}>;
 
     /**

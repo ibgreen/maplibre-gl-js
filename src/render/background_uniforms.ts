@@ -6,62 +6,6 @@ import type {CrossFaded} from '../style/properties.ts';
 import type {OverscaledTileID} from '../tile/tile_id.ts';
 import type {Painter} from './painter.ts';
 
-/** Portable uniform-block schema types for solid and patterned background draws. */
-export type BackgroundUniformBlockTypes = Readonly<{
-    solid: Readonly<{
-        tile: Readonly<{u_matrix: 'mat4x4<f32>'}>;
-        layer: Readonly<{
-            u_color: 'vec4<f32>';
-            u_opacity_padding: 'vec4<f32>';
-        }>;
-    }>;
-    pattern: Readonly<{
-        tile: Readonly<{
-            u_matrix: 'mat4x4<f32>';
-            u_pixel_coord_upper: 'vec2<f32>';
-            u_pixel_coord_lower: 'vec2<f32>';
-            u_tile_units_to_pixels_padding: 'vec4<f32>';
-        }>;
-        layer: Readonly<{
-            u_pattern_a: 'vec4<f32>';
-            u_pattern_b: 'vec4<f32>';
-            u_pattern_sizes: 'vec4<f32>';
-            u_scale_mix_opacity: 'vec4<f32>';
-            u_texsize: 'vec2<f32>';
-            u_props_padding: 'vec2<f32>';
-        }>;
-    }>;
-}>;
-
-/** Portable uniform-block schemas for solid and patterned background draws. */
-export const backgroundUniformBlockTypes: BackgroundUniformBlockTypes = Object.freeze({
-    solid: Object.freeze({
-        tile: Object.freeze({
-            u_matrix: 'mat4x4<f32>'
-        }),
-        layer: Object.freeze({
-            u_color: 'vec4<f32>',
-            u_opacity_padding: 'vec4<f32>'
-        })
-    }),
-    pattern: Object.freeze({
-        tile: Object.freeze({
-            u_matrix: 'mat4x4<f32>',
-            u_pixel_coord_upper: 'vec2<f32>',
-            u_pixel_coord_lower: 'vec2<f32>',
-            u_tile_units_to_pixels_padding: 'vec4<f32>'
-        }),
-        layer: Object.freeze({
-            u_pattern_a: 'vec4<f32>',
-            u_pattern_b: 'vec4<f32>',
-            u_pattern_sizes: 'vec4<f32>',
-            u_scale_mix_opacity: 'vec4<f32>',
-            u_texsize: 'vec2<f32>',
-            u_props_padding: 'vec2<f32>'
-        })
-    })
-});
-
 /** Backend-neutral values required by a solid background draw. */
 export type BackgroundUniformValues = {
     'u_opacity': number;

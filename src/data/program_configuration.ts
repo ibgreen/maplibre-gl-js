@@ -40,11 +40,17 @@ export type BinderUniform = {
 
 /** Backend-neutral description of a data-driven paint attribute. */
 export type PaintAttribute = {
+    /** Style paint property represented by the attribute. */
     property: string;
+    /** Shader-visible attribute name. */
     name: string;
+    /** Whether the buffer stores one value or values at adjacent zoom levels. */
     kind: 'source' | 'composite';
+    /** Encoding used by the existing paint array. */
     valueType: 'number' | 'color';
+    /** Uploaded buffer containing the paint array. */
     vertexBuffer: VertexBuffer;
+    /** Interpolation factor for composite expressions; zero for source expressions. */
     interpolationFactor: number;
 };
 

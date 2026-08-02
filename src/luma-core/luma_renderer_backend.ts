@@ -26,8 +26,11 @@ export type UniformBinding = Buffer | UniformBufferBinding;
 /** Lifecycle and resource owner for the experimental luma renderer. */
 export class LumaRendererBackend implements RendererBackend {
     readonly type = 'luma' as const;
+    /** luma device used for every resource and draw submitted by this backend. */
     readonly device: Device;
+    /** Upload surface that creates buffers directly through the luma device. */
     readonly uploadContext: LumaUploadContext;
+    /** Resolves with a MapLibre error when the luma device is lost. */
     readonly lost: Promise<Error>;
 
     private renderPass: RenderPass | null = null;

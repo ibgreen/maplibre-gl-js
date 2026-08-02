@@ -3,7 +3,7 @@ import {Color} from '@maplibre/maplibre-gl-style-spec';
 import {lineSDFUniformValues, lineUniformValues} from '../webgl/program/line_program.ts';
 import {createBufferLayout, drawIndexed, getVertexArray} from './luma_resources.ts';
 import type {LumaRendererBackend} from './luma_renderer_backend.ts';
-import {defineUniformBlock, type UniformPacking} from '../render/uniform_abi.ts';
+import {defineUniformBlock, type UniformPacking} from './uniform_abi.ts';
 
 import type {AttributeShaderType, BufferLayout, RenderPipeline, Sampler, ShaderLayout, Texture} from '@luma.gl/core';
 import type {LineBucket} from '../data/bucket/line_bucket.ts';

@@ -8,6 +8,56 @@ The prototype is best understood as early evidence for roadmap Phase 5.1, **Surf
 
 The evaluation uses the backend-neutral luma `Device` API from `@luma.gl/core`. It does not use `@luma.gl/engine`. The `@luma.gl/webgl` and `@luma.gl/webgpu` packages are loaded only by the optional `maplibre-gl/luma` entry to supply device adapters.
 
+## At a glance
+
+| Question | Answer |
+| --- | --- |
+| Does this replace the default renderer? | No. `maplibre-gl` still initializes the existing WebGL2 renderer synchronously. |
+| Does the default bundle include luma? | No. Luma and its adapters are optional peers reached only through `maplibre-gl/luma`. |
+| Does the WebGPU mode create a compatibility WebGL context? | No. It uploads bucket arrays and renders through a luma WebGPU `Device`. A browser test guards this invariant. |
+| Is this complete renderer parity? | No. It is a planar Mercator prototype with explicit unsupported paths. |
+| What is most useful to review? | The lifecycle seam, context-free uploads, uniform ABI, resource ownership, shared fixtures, and the comparison with Mark Wilson's earlier branch. |
+
+## Trying the prototype
+
+The optional entry keeps renderer internals opaque:
+
+```ts
+import {Map} from 'maplibre-gl';
+import {createLumaRenderer} from 'maplibre-gl/luma';
+
+const map = new Map({
+    container: 'map',
+    style: 'https://demotiles.maplibre.org/style.json',
+    renderer: createLumaRenderer({deviceType: 'auto'})
+});
+```
+
+`deviceType` accepts `auto`, `webgl2`, or `webgpu`. Automatic selection tries WebGPU first and falls back only if initialization fails. Explicit selections never silently change APIs. Renderer initialization may be asynchronous; the existing `load` and `error` events report readiness and failure.
+
+The [renderer lab](https://ibgreen.github.io/maplibre-gl-js/) compares classic WebGL, luma WebGL2, and luma WebGPU with CARTO vector and raster basemaps. To run it locally after installing dependencies:
+
+```sh
+npm run build-dev
+npx vite demo/luma-pages
+```
+
+## Architecture
+
+The prototype separates selection, lifecycle, uploads, and layer drawing without exposing them as public renderer APIs:
+
+```text
+Map({renderer})
+  └─ Painter
+      ├─ RendererBackend       resize, frame/pass lifecycle, capabilities, loss
+      ├─ RenderUploadContext   bucket vertex/index buffer creation
+      └─ DrawFunctions         style-layer dispatch
+          ├─ classic WebGL     existing Context, programs, and draw functions
+          └─ luma core         Device, pipelines, bindings, GLSL/WGSL, resources
+```
+
+The default path constructs the same WebGL `Context` and draw table as before. The optional path supplies a `LumaRendererBackend`, `LumaUploadContext`, and `lumaDrawFunctions`. Luma-specific schemas and packing stay in `src/luma-core`; renderer-neutral code contains only lifecycle/upload contracts and semantic values that the classic renderer also consumes.
+
 ## Relationship to the graphics modernization roadmap
 
 The intended order of work remains:
@@ -29,18 +79,24 @@ The prototype is informed by two related efforts and should be reviewed as a con
 
 The current prototype keeps Mark's strongest architectural direction—using `@luma.gl/core` resources directly and preserving existing bucket data—while isolating luma behind an optional entry, adding a real WebGPU path, and avoiding a WebGL compatibility context. The rewrite is not a judgment that the earlier work was disposable. Before each layer family is considered complete, its behavior should be compared with Mark's branch so that working cases and lessons are not lost.
 
+### Provenance and attribution
+
+This branch was intentionally started from current upstream `main`; it was not rebased onto or cherry-picked from Mark's branch. Most luma implementation files are therefore rewrites for the current MapLibre tree, luma 9.3 API, WebGPU, and context-free resource ownership. Git blame alone will not communicate that lineage.
+
+Review and PR material should explicitly credit Mark's prototype as the prior proof of direction, link the relevant commits below, and distinguish an idea or behavior that was reimplemented from code that was directly retained. If later work carries exact code or shaders forward, preserve authorship in the commit history rather than relying only on this document.
+
 ### Mark branch comparison
 
-| Earlier prototype result | Current status | Follow-up before parity |
+| Earlier prototype result | Current implementation | Follow-up before parity |
 | --- | --- | --- |
-| Core pipelines and uniform buffers | Retained with typed GLSL/WGSL block schemas | Adapt binding ownership and lifetimes to the milestone 2.1 contract |
-| Data-driven and composite paint attributes | Retained for the current fill, circle, line, and symbol paths | Add shared fixtures for expression interpolation and feature-state revisions |
-| Bucket-associated GPU resources | Retained behind backend-owned upload/resource registries | Reconcile registry ownership with the planned Drawable and dual-buffer contracts |
-| Blending and depth sublayers | Retained for implemented planar paths | Add shared classic/luma assertions for every pass and sublayer |
-| Circle sort keys | Retained | Add an explicit cross-backend ordering fixture |
-| Background and fill patterns | Background patterns retained; fill patterns remain unsupported | Port fill patterns after texture and clipping ownership are settled |
-| Clipping masks | Not yet retained in the context-free WebGPU path | Treat this as the next render-pass/lifecycle milestone, not a layer-local workaround |
-| Line and background layer coverage | Retained for the demonstrated planar cases | Compare edge cases and shader behavior against Mark's fixtures and commits |
+| Core pipelines and uniform buffers ([resource ownership](https://github.com/mwilsnd/maplibre-gl-js/commit/f0b7b6993), [composite expressions](https://github.com/mwilsnd/maplibre-gl-js/commit/90fd31ccc)) | Reimplemented with typed GLSL/WGSL block schemas and per-backend packing | Adapt binding ownership and lifetimes to the milestone 2.1 contract |
+| Bucket-associated vertex buffers ([commit](https://github.com/mwilsnd/maplibre-gl-js/commit/5130e1645)) | Reimplemented as context-free uploads while preserving bucket CPU arrays | Reconcile registry ownership with the planned Drawable and dual-buffer contracts |
+| Circle rendering and ordering ([layer](https://github.com/mwilsnd/maplibre-gl-js/commit/46f700ebd), [sort keys](https://github.com/mwilsnd/maplibre-gl-js/commit/9a2548b92)) | Reimplemented for both devices, including data-driven paint and sort keys | Keep the explicit cross-backend ordering fixture and compare remaining edge cases |
+| Blending and depth ([initial](https://github.com/mwilsnd/maplibre-gl-js/commit/bb84052ca), [correction](https://github.com/mwilsnd/maplibre-gl-js/commit/52253c043)) | The same behavioral concerns are represented in luma pipelines and depth sublayers | Add shared classic/luma assertions for every pass and sublayer |
+| Fill and pattern work ([fill](https://github.com/mwilsnd/maplibre-gl-js/commit/c59434151), [pattern](https://github.com/mwilsnd/maplibre-gl-js/commit/b2ffa5835)) | Solid/data-driven fill was reimplemented; background patterns work, but fill patterns remain unsupported | Port fill patterns after texture and clipping ownership are settled |
+| Line rendering ([commit](https://github.com/mwilsnd/maplibre-gl-js/commit/1f90ad3b8)) | Reimplemented for the demonstrated solid, data-driven, and constant-dash cases | Compare line edge cases and shader behavior before extending patterns and gradients |
+| Depth sublayers and clipping masks ([commit](https://github.com/mwilsnd/maplibre-gl-js/commit/50e77e992)) | Depth sublayers are represented; clipping masks are not yet available in context-free WebGPU | Treat clipping as the next render-pass/lifecycle milestone, not a layer-local workaround |
+| Background rendering ([commit](https://github.com/mwilsnd/maplibre-gl-js/commit/2191eae1c)) | Solid and patterned backgrounds were reimplemented with shared semantic values | Compare pattern edge cases and projection behavior before parity claims |
 
 ### Authority and compatibility rule
 
@@ -77,6 +133,44 @@ Renderer-neutral files in `src/render` are intended to be adaptable inputs to mi
 
 These results demonstrate feasibility, not complete renderer parity. Terrain, globe, sky, clipping-dependent rendering, offscreen and multi-pass layers, debug rendering, and custom layers remain outside the demonstrated scope.
 
+### Current layer coverage
+
+| Layer family | Demonstrated behavior | Known gap |
+| --- | --- | --- |
+| Background | Solid color, opacity, patterns, pitch, and rotation | Globe and render-to-texture paths |
+| Fill | Solid and data-driven color/opacity, outlines, antialiasing, translation, and depth sublayers | Fill patterns and clipping-dependent cases |
+| Circle | Data-driven paint, feature state, sort keys, stroke, blur, translation, pitch alignment, map/viewport scale, and geometry variants | Globe, terrain, and clipping-dependent cases |
+| Line | Solid and data-driven styling, blur, gaps, caps, and constant dash arrays | Pattern/gradient lines and data-driven dash arrays |
+| Raster | Tile sampling, opacity, resampling, brightness, saturation, contrast, and hue rotation | Full fade/crossfade behavior and non-tile image/video/canvas sources |
+| Symbol | Point-placed SDF text and SDF/bitmap icons using existing placement buffers | Line placement, complete collision/fade parity, and all symbol edge cases |
+| Other families | Unsupported layers are skipped with a warning per layer ID | Heatmap, hillshade, color relief, fill extrusion, custom, sky, atmosphere, terrain, globe, and debug drawing |
+
+### Where the code lives
+
+| Path | Responsibility |
+| --- | --- |
+| `src/render/draw_functions.ts` | Internal layer-dispatch table shared by renderers |
+| `src/render/renderer_backend.ts` | Internal initialization, lifecycle, capability, and loss contract |
+| `src/render/upload_context.ts` | Minimal buffer-upload surface used by existing bucket arrays |
+| `src/render/background_uniforms.ts` | Background values genuinely shared with classic WebGL |
+| `src/luma-core/index.ts` | Optional public entry and device-selection policy |
+| `src/luma-core/luma_renderer_backend.ts` | luma device, frame/pass lifecycle, uniform pools, diagnostics, and teardown |
+| `src/luma-core/uniform_abi.ts` | luma-specific typed layouts, GLSL/WGSL declarations, and uniform packing |
+| `src/luma-core/draw_*.ts` | Per-layer shaders, pipelines, bindings, and draw logic |
+| `src/luma-core/luma_resources.ts` | Translation from MapLibre buffers/segments to luma vertex arrays and draws |
+| `test/integration/luma` | Cross-device render parity, context-creation, and resource-lifetime tests |
+| `demo/luma-pages` | Interactive comparison lab; it is evidence, not a parity claim |
+
+### Temporary adapter workarounds
+
+These are intentionally local and should be deleted when the corresponding luma release makes them unnecessary:
+
+- luma 9.3.6 WebGPU does not preserve buffer-range objects when creating bind groups. WebGPU therefore uses a bounded pool of discrete immutable uniform buffers; WebGL2 uses aligned ranges in reusable uniform arenas.
+- WebGPU requires a four-byte minimum stride for the one-byte symbol opacity attribute. `VertexBuffer.setLumaVertexBytePadding` repacks only that buffer without changing worker or bucket formats.
+- luma 9.3.6 `WebGPUVertexArray.destroy()` does not update the base resource statistic. The local vertex-array wrapper invokes base teardown so leak tests measure real lifetime correctly.
+- Indexed draw options differ between the luma WebGL2 and WebGPU adapters. `drawIndexed` contains the single translation point for segment offsets.
+- GLSL ES 3.00 and WGSL remain separate shader sources. Typed block definitions keep their layouts and binding slots synchronized but do not solve long-term shader-source maintenance.
+
 ## Boundaries to preserve
 
 - Keep luma imports confined to the optional entry and its chunks.
@@ -93,7 +187,7 @@ The branch contains different classes of work that should not be proposed as one
 
 | Area | Intended disposition | Review boundary |
 | --- | --- | --- |
-| Renderer-neutral upload, uniform schemas, and value builders in `src/render` | Candidate design input for roadmap Phases 2 and 4 | Must remain useful to the classic renderer and adapt to milestone 2.1 without importing luma |
+| Renderer-neutral upload and semantic values in `src/render` | Candidate design input for roadmap Phases 2 and 4 | Must remain useful to the classic renderer and adapt to milestone 2.1 without importing luma |
 | Existing WebGL wrappers consuming neutral values | Small migration candidates | No rendering or public API change; existing tests and images remain authoritative |
 | `RendererBackend` lifecycle seam | Phase 4 design input | Keep internal until lifecycle, loss, RTT, clipping, and custom-layer requirements are agreed |
 | `src/luma-core` and `maplibre-gl/luma` | Phase 5 evaluation code | Keep optional and experimental; do not make upstream infrastructure depend on it |
@@ -112,13 +206,29 @@ An upstream PR should satisfy all of these guardrails:
 
 1. **Initialization invariant — demonstrated:** WebGPU initialization is independent of any WebGL context and enforced by a browser test.
 2. **Renderer-neutral upload seam — demonstrated:** bucket uploads can target backend-owned resources without requiring a MapLibre WebGL `Context`.
-3. **Shared UBO data contracts — in evaluation:** typed layouts and values are shared for background and fill without making the classic renderer depend on luma.
+3. **UBO data contract — in evaluation:** luma-local typed layouts generate matching GLSL and WGSL declarations without making renderer-neutral code depend on luma.
 4. **Drawable bridge — intentionally deferred:** adapt the experimental draw table only after the authoritative milestone 2.1 contract is available.
 5. **Render-pass contract:** align frame lifecycle, stencil clipping, and render-to-texture with Phase 4.2, using Mark's depth and clipping work as a behavioral reference.
 6. **Dual resource ownership:** evolve the upload seam into Phase 4.3 buffer, texture, revision, destruction, and device-loss infrastructure.
 7. **Layer sequence:** validate background, fill, circle, and line in the Phase 4.4 through 4.7 order before proposing later layer work.
 
 Each extraction should be reviewable and useful without requiring MapLibre to adopt luma. Luma-specific code should remain in the optional entry until the Phase 5 evaluation reaches an explicit adopt, partially adopt, or retain-direct-backends decision.
+
+## Porting another layer
+
+A layer port should be a small vertical slice, not a second rendering architecture. Use this checklist:
+
+1. Record classic behavior and compare the relevant code and fixtures with Mark's branch before changing anything.
+2. Reuse existing worker output and bucket CPU arrays. Add a renderer-neutral upload hook only when more than one backend needs it.
+3. Keep the uniform schema, packing, shaders, binding allocation, and pipeline cache in `src/luma-core` unless the classic renderer consumes the same semantic value helper.
+4. Provide both GLSL ES 3.00 and WGSL from the same typed uniform-block definitions.
+5. Include every pipeline-affecting property in the cache key and every segment offset in the vertex-array key.
+6. Register backend-global resources with `LumaRendererBackend` and tile-scoped resources with `Tile.registerBackendResource`. Verify replacement and destruction paths.
+7. Warn once and skip behavior that the tranche does not implement; do not silently route it through WebGL.
+8. Add the same fixture for luma WebGL2 and WebGPU, compare it with the existing expected image or classic renderer, and add a focused lifecycle/resource test where ownership changed.
+9. Re-run the WebGPU no-WebGL-context invariant and confirm the normal entry still builds without resolving luma.
+
+Before calling a layer complete, cover literal and data-driven values, transitions, feature/global state where applicable, opaque/translucent passes, ordering, translation/pitch behavior, resize, style reload, tile unload, and device teardown.
 
 ## Phase 5 decision criteria
 

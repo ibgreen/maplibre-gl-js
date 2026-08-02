@@ -13,7 +13,9 @@ type BackendVertexArray = {destroy(): void};
 export class IndexBuffer {
     context: Context | null;
     buffer: WebGLBuffer | null;
+    /** Backend buffer used by luma instead of a directly managed WebGL buffer. */
     lumaBuffer: BackendBuffer | null;
+    /** Cached luma vertex arrays whose index binding and lifetime follow this buffer. */
     lumaVertexArrays: globalThis.Map<string, BackendVertexArray>;
     dynamicDraw: boolean;
 
