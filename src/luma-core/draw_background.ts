@@ -5,6 +5,7 @@ import {premultiplyAlpha} from '../util/image.ts';
 import {backgroundPatternUniformValues} from '../webgl/program/background_program.ts';
 import {drawIndexed, getVertexArray} from './luma_resources.ts';
 import type {LumaRendererBackend} from './luma_renderer_backend.ts';
+import {defineUniformBlock, type UniformPacking} from './uniform_abi.ts';
 
 import type {Painter, RenderOptions} from '../render/painter.ts';
 import type {ImageManager} from '../render/image_manager.ts';
@@ -12,73 +13,83 @@ import type {BackgroundStyleLayer} from '../style/style_layer/background_style_l
 import type {TileManager} from '../tile/tile_manager.ts';
 import type {OverscaledTileID} from '../tile/tile_id.ts';
 
-const BACKGROUND_SHADER_LAYOUT: ShaderLayout = {
-    attributes: [{name: 'a_pos', location: 0, type: 'vec2<i32>'}],
-    bindings: [
-        {name: 'Drawable', type: 'uniform', group: 0, location: 0},
-        {name: 'Props', type: 'uniform', group: 0, location: 1}
-    ]
-};
+const BACKGROUND_TILE_UNIFORM_BLOCK = defineUniformBlock('tile', {
+    u_matrix: 'mat4x4<f32>'
+} as const);
 
-const BACKGROUND_PATTERN_SHADER_LAYOUT: ShaderLayout = {
-    attributes: BACKGROUND_SHADER_LAYOUT.attributes,
-    bindings: [
-        ...BACKGROUND_SHADER_LAYOUT.bindings,
-        {name: 'PatternSampler', type: 'sampler', group: 0, location: 2},
-        {name: 'PatternTexture', type: 'texture', group: 0, location: 3}
-    ]
-};
+const BACKGROUND_LAYER_UNIFORM_BLOCK = defineUniformBlock('layer', {
+    u_color: 'vec4<f32>',
+    u_opacity_padding: 'vec4<f32>'
+} as const);
+
+const BACKGROUND_PATTERN_TILE_UNIFORM_BLOCK = defineUniformBlock('tile', {
+    u_matrix: 'mat4x4<f32>',
+    u_pixel_coord_upper: 'vec2<f32>',
+    u_pixel_coord_lower: 'vec2<f32>',
+    u_tile_units_to_pixels_padding: 'vec4<f32>'
+} as const);
+
+const BACKGROUND_PATTERN_LAYER_UNIFORM_BLOCK = defineUniformBlock('layer', {
+    u_pattern_a: 'vec4<f32>',
+    u_pattern_b: 'vec4<f32>',
+    u_pattern_sizes: 'vec4<f32>',
+    u_scale_mix_opacity: 'vec4<f32>',
+    u_texsize: 'vec2<f32>',
+    u_props_padding: 'vec2<f32>'
+} as const);
+
+function createBackgroundShaderLayout(pattern: boolean, packing: UniformPacking): ShaderLayout {
+    const tileUniformBlock = pattern ? BACKGROUND_PATTERN_TILE_UNIFORM_BLOCK : BACKGROUND_TILE_UNIFORM_BLOCK;
+    const layerUniformBlock = pattern ? BACKGROUND_PATTERN_LAYER_UNIFORM_BLOCK : BACKGROUND_LAYER_UNIFORM_BLOCK;
+    return {
+        attributes: [{name: 'a_pos', location: 0, type: 'vec2<i32>'}],
+        bindings: [
+            tileUniformBlock.getBinding(packing),
+            layerUniformBlock.getBinding(packing),
+            ...(pattern ? [
+                {name: 'PatternSampler', type: 'sampler' as const, group: 0, location: 4},
+                {name: 'PatternTexture', type: 'texture' as const, group: 0, location: 5}
+            ] : [])
+        ]
+    };
+}
 
 const BACKGROUND_GLSL_VERTEX = `#version 300 es
 precision highp float;
-layout(std140) uniform Drawable { mat4 u_matrix; };
+${BACKGROUND_TILE_UNIFORM_BLOCK.glslDeclaration}
 layout(location = 0) in ivec2 a_pos;
 void main() { gl_Position = u_matrix * vec4(vec2(a_pos), 0.0, 1.0); }
 `;
 
 const BACKGROUND_GLSL_FRAGMENT = `#version 300 es
 precision highp float;
-layout(std140) uniform Props { vec4 u_color; vec4 u_opacity_padding; };
+${BACKGROUND_LAYER_UNIFORM_BLOCK.glslDeclaration}
 out vec4 fragColor;
 void main() { fragColor = u_color * u_opacity_padding.x; }
 `;
 
 const BACKGROUND_WGSL = `
-struct DrawableUniforms { matrix: mat4x4<f32> };
-struct PropsUniforms { color: vec4<f32>, opacityPadding: vec4<f32> };
-@group(0) @binding(0) var<uniform> drawable: DrawableUniforms;
-@group(0) @binding(1) var<uniform> props: PropsUniforms;
+${BACKGROUND_TILE_UNIFORM_BLOCK.wgslDeclaration}
+${BACKGROUND_LAYER_UNIFORM_BLOCK.wgslDeclaration}
 struct VertexInput { @location(0) position: vec2<i32> };
 struct VertexOutput { @builtin(position) position: vec4<f32> };
 @vertex fn vertexMain(input: VertexInput) -> VertexOutput {
     var output: VertexOutput;
-    var position = drawable.matrix * vec4<f32>(vec2<f32>(input.position), 0.0, 1.0);
+    var position = tile.u_matrix * vec4<f32>(vec2<f32>(input.position), 0.0, 1.0);
     position.z = (position.z + position.w) * 0.5;
     output.position = position;
     return output;
 }
-@fragment fn fragmentMain() -> @location(0) vec4<f32> { return props.color * props.opacityPadding.x; }
+@fragment fn fragmentMain() -> @location(0) vec4<f32> { return layer.u_color * layer.u_opacity_padding.x; }
 `;
 
 const BACKGROUND_PATTERN_GLSL_VERTEX = `#version 300 es
 precision highp float;
-layout(std140) uniform Drawable {
-    mat4 u_matrix;
-    vec2 u_pixel_coord_upper;
-    vec2 u_pixel_coord_lower;
-    vec4 u_tile_units_to_pixels_padding;
-};
+${BACKGROUND_PATTERN_TILE_UNIFORM_BLOCK.glslDeclaration}
 layout(location = 0) in ivec2 a_pos;
 out vec2 v_pos_a;
 out vec2 v_pos_b;
-layout(std140) uniform Props {
-    vec4 u_pattern_a;
-    vec4 u_pattern_b;
-    vec4 u_pattern_sizes;
-    vec4 u_scale_mix_opacity;
-    vec2 u_texsize;
-    vec2 u_props_padding;
-};
+${BACKGROUND_PATTERN_LAYER_UNIFORM_BLOCK.glslDeclaration}
 vec2 getPatternPosition(vec2 size, vec2 position) {
     vec2 offset = mod(mod(mod(u_pixel_coord_upper, size) * 256.0, size) * 256.0 + u_pixel_coord_lower, size);
     return (u_tile_units_to_pixels_padding.x * position + offset) / size;
@@ -93,14 +104,7 @@ void main() {
 
 const BACKGROUND_PATTERN_GLSL_FRAGMENT = `#version 300 es
 precision highp float;
-layout(std140) uniform Props {
-    vec4 u_pattern_a;
-    vec4 u_pattern_b;
-    vec4 u_pattern_sizes;
-    vec4 u_scale_mix_opacity;
-    vec2 u_texsize;
-    vec2 u_props_padding;
-};
+${BACKGROUND_PATTERN_LAYER_UNIFORM_BLOCK.glslDeclaration}
 uniform sampler2D PatternTexture;
 in vec2 v_pos_a;
 in vec2 v_pos_b;
@@ -113,43 +117,35 @@ void main() {
 `;
 
 const BACKGROUND_PATTERN_WGSL = `
-struct DrawableUniforms {
-    matrix: mat4x4<f32>, pixelCoordUpper: vec2<f32>, pixelCoordLower: vec2<f32>,
-    tileUnitsToPixelsPadding: vec4<f32>
-};
-struct PropsUniforms {
-    patternA: vec4<f32>, patternB: vec4<f32>, patternSizes: vec4<f32>,
-    scaleMixOpacity: vec4<f32>, textureSize: vec2<f32>, padding: vec2<f32>
-};
-@group(0) @binding(0) var<uniform> drawable: DrawableUniforms;
-@group(0) @binding(1) var<uniform> props: PropsUniforms;
-@group(0) @binding(2) var PatternSampler: sampler;
-@group(0) @binding(3) var PatternTexture: texture_2d<f32>;
+${BACKGROUND_PATTERN_TILE_UNIFORM_BLOCK.wgslDeclaration}
+${BACKGROUND_PATTERN_LAYER_UNIFORM_BLOCK.wgslDeclaration}
+@group(0) @binding(4) var PatternSampler: sampler;
+@group(0) @binding(5) var PatternTexture: texture_2d<f32>;
 struct VertexInput { @location(0) position: vec2<i32> };
 struct VertexOutput { @builtin(position) position: vec4<f32>, @location(0) posA: vec2<f32>, @location(1) posB: vec2<f32> };
 fn getPatternPosition(size: vec2<f32>, position: vec2<f32>) -> vec2<f32> {
-    let upperRemainder = drawable.pixelCoordUpper - size * floor(drawable.pixelCoordUpper / size);
+    let upperRemainder = tile.u_pixel_coord_upper - size * floor(tile.u_pixel_coord_upper / size);
     let highRemainder = upperRemainder * 256.0 - size * floor(upperRemainder * 256.0 / size);
-    let combined = highRemainder * 256.0 + drawable.pixelCoordLower;
+    let combined = highRemainder * 256.0 + tile.u_pixel_coord_lower;
     let offset = combined - size * floor(combined / size);
-    return (drawable.tileUnitsToPixelsPadding.x * position + offset) / size;
+    return (tile.u_tile_units_to_pixels_padding.x * position + offset) / size;
 }
 @vertex fn vertexMain(input: VertexInput) -> VertexOutput {
     var output: VertexOutput;
     let rawPosition = vec2<f32>(input.position);
-    var position = drawable.matrix * vec4<f32>(rawPosition, 0.0, 1.0);
+    var position = tile.u_matrix * vec4<f32>(rawPosition, 0.0, 1.0);
     position.z = (position.z + position.w) * 0.5;
     output.position = position;
-    output.posA = getPatternPosition(props.scaleMixOpacity.x * props.patternSizes.xy, rawPosition);
-    output.posB = getPatternPosition(props.scaleMixOpacity.y * props.patternSizes.zw, rawPosition);
+    output.posA = getPatternPosition(layer.u_scale_mix_opacity.x * layer.u_pattern_sizes.xy, rawPosition);
+    output.posB = getPatternPosition(layer.u_scale_mix_opacity.y * layer.u_pattern_sizes.zw, rawPosition);
     return output;
 }
 @fragment fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
     let coordA = input.posA - floor(input.posA);
     let coordB = input.posB - floor(input.posB);
-    let posA = mix(props.patternA.xy / props.textureSize, props.patternA.zw / props.textureSize, coordA);
-    let posB = mix(props.patternB.xy / props.textureSize, props.patternB.zw / props.textureSize, coordB);
-    return mix(textureSample(PatternTexture, PatternSampler, posA), textureSample(PatternTexture, PatternSampler, posB), props.scaleMixOpacity.z) * props.scaleMixOpacity.w;
+    let posA = mix(layer.u_pattern_a.xy / layer.u_texsize, layer.u_pattern_a.zw / layer.u_texsize, coordA);
+    let posB = mix(layer.u_pattern_b.xy / layer.u_texsize, layer.u_pattern_b.zw / layer.u_texsize, coordB);
+    return mix(textureSample(PatternTexture, PatternSampler, posA), textureSample(PatternTexture, PatternSampler, posB), layer.u_scale_mix_opacity.z) * layer.u_scale_mix_opacity.w;
 }
 `;
 
@@ -168,7 +164,8 @@ function getPipeline(backend: LumaRendererBackend, pattern: boolean, opaque: boo
     if (pipeline) return pipeline;
 
     const device = backend.device;
-    const shaderLayout = pattern ? BACKGROUND_PATTERN_SHADER_LAYOUT : BACKGROUND_SHADER_LAYOUT;
+    const packing = device.type === 'webgpu' ? 'wgsl-uniform' : 'std140';
+    const shaderLayout = createBackgroundShaderLayout(pattern, packing);
     let vertexShader;
     let fragmentShader;
     if (device.type === 'webgpu') {
@@ -246,42 +243,51 @@ export function drawLumaBackground(painter: Painter, _tileManager: TileManager, 
 
     const backend = painter.rendererBackend as LumaRendererBackend;
     const pipeline = getPipeline(backend, Boolean(image), opaque);
-    const shaderLayout = image ? BACKGROUND_PATTERN_SHADER_LAYOUT : BACKGROUND_SHADER_LAYOUT;
+    const packing = backend.device.type === 'webgpu' ? 'wgsl-uniform' : 'std140';
+    const shaderLayout = createBackgroundShaderLayout(Boolean(image), packing);
     const tileSize = painter.transform.tileSize;
     const tileIDs = coordinates?.length ? coordinates : coveringTiles(painter.transform, {tileSize});
 
     for (const tileID of tileIDs) {
         const projectionData = painter.transform.getProjectionData({overscaledTileID: tileID, applyGlobeMatrix: false, applyTerrainMatrix: false});
         const mesh = painter.style.projection.getMeshFromTileID(painter.context, tileID.canonical, false, true, 'raster');
-        const drawableData = new Float32Array(image ? 24 : 16);
-        drawableData.set(projectionData.mainMatrix);
-        let propsData: Float32Array;
+        let tileData: Uint8Array;
+        let layerData: Uint8Array;
         let textureBindings = {};
 
         if (image) {
             const values = backgroundPatternUniformValues(opacity, painter, image, {tileID, tileSize}, layer.getCrossfadeParameters());
-            drawableData.set(values.u_pixel_coord_upper as [number, number], 16);
-            drawableData.set(values.u_pixel_coord_lower as [number, number], 18);
-            drawableData[20] = values.u_tile_units_to_pixels as number;
-            propsData = new Float32Array(20);
-            propsData.set([...(values.u_pattern_tl_a as [number, number]), ...(values.u_pattern_br_a as [number, number])], 0);
-            propsData.set([...(values.u_pattern_tl_b as [number, number]), ...(values.u_pattern_br_b as [number, number])], 4);
-            propsData.set([...(values.u_pattern_size_a as [number, number]), ...(values.u_pattern_size_b as [number, number])], 8);
-            propsData.set([values.u_scale_a as number, values.u_scale_b as number, values.u_mix as number, opacity], 12);
-            propsData.set(values.u_texsize as [number, number], 16);
+            tileData = BACKGROUND_PATTERN_TILE_UNIFORM_BLOCK.pack({
+                u_matrix: projectionData.mainMatrix,
+                u_pixel_coord_upper: values.u_pixel_coord_upper as [number, number],
+                u_pixel_coord_lower: values.u_pixel_coord_lower as [number, number],
+                u_tile_units_to_pixels_padding: [values.u_tile_units_to_pixels as number, 0, 0, 0]
+            }, packing);
+            layerData = BACKGROUND_PATTERN_LAYER_UNIFORM_BLOCK.pack({
+                u_pattern_a: [...(values.u_pattern_tl_a as [number, number]), ...(values.u_pattern_br_a as [number, number])],
+                u_pattern_b: [...(values.u_pattern_tl_b as [number, number]), ...(values.u_pattern_br_b as [number, number])],
+                u_pattern_sizes: [...(values.u_pattern_size_a as [number, number]), ...(values.u_pattern_size_b as [number, number])],
+                u_scale_mix_opacity: [values.u_scale_a as number, values.u_scale_b as number, values.u_mix as number, opacity],
+                u_texsize: values.u_texsize as [number, number],
+                u_props_padding: [0, 0]
+            }, packing);
             const atlas = getAtlasResources(backend, painter.imageManager);
             textureBindings = {PatternSampler: atlas.sampler, PatternTexture: atlas.texture};
         } else {
-            propsData = new Float32Array([color.r, color.g, color.b, color.a, opacity, 0, 0, 0]);
+            tileData = BACKGROUND_TILE_UNIFORM_BLOCK.pack({u_matrix: projectionData.mainMatrix}, packing);
+            layerData = BACKGROUND_LAYER_UNIFORM_BLOCK.pack({
+                u_color: [color.r, color.g, color.b, color.a],
+                u_opacity_padding: [opacity, 0, 0, 0]
+            }, packing);
         }
 
-        const drawable = backend.writeUniforms(drawableData);
-        const props = backend.writeUniforms(propsData);
+        const tileUniforms = backend.writeUniforms(tileData);
+        const layerUniforms = backend.writeUniforms(layerData);
         for (const segment of mesh.segments.get()) {
             const vertexArray = getVertexArray(backend.device, `${pipeline.id}-${segment.vertexOffset}`, shaderLayout, [mesh.vertexBuffer], mesh.indexBuffer, segment.vertexOffset);
             const depth = 1 - ((1 + painter.currentLayer) * painter.numSublayers) * painter.depthEpsilon;
             backend.getRenderPass().setParameters({viewport: [0, 0, painter.width, painter.height, depth, depth]});
-            drawIndexed(pipeline, backend.getRenderPass(), vertexArray, segment, {Drawable: drawable, Props: props, ...textureBindings});
+            drawIndexed(pipeline, backend.getRenderPass(), vertexArray, segment, {Tile: tileUniforms, Layer: layerUniforms, ...textureBindings});
         }
     }
 }
