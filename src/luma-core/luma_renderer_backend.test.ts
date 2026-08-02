@@ -31,7 +31,7 @@ function createTestBackend(
         submit: vi.fn(),
         destroy: vi.fn()
     } as unknown as Device;
-    return {backend: new LumaRendererBackend(device, null, uniformArenaByteLength), device, buffers, renderPass};
+    return {backend: new LumaRendererBackend(device, uniformArenaByteLength), device, buffers, renderPass};
 }
 
 describe('LumaRendererBackend', () => {

@@ -224,14 +224,14 @@ export class RasterTileSource extends Evented<SourceEventType> implements Source
                 if (this.map._refreshExpiredTiles && (response.cacheControl || response.expires)) {
                     tile.setExpiryData({cacheControl: response.cacheControl, expires: response.expires});
                 }
-                const context = this.map.painter.context;
-                const gl = context.gl;
                 const img = response.data;
                 if (this.map.painter.rendererBackend?.type === 'luma') {
                     tile.releaseBackendResources();
                     if (tile.rasterImage && isImageBitmap(tile.rasterImage)) tile.rasterImage.close();
                     tile.rasterImage = img;
                 } else {
+                    const context = this.map.painter.context;
+                    const gl = context.gl;
                     tile.texture = this.map.painter.getTileTexture(img.width);
                     if (tile.texture) {
                         tile.texture.update(img, {useMipmap: true, premultiply});

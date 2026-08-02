@@ -35,26 +35,15 @@ async function createDevice(options: RendererFactoryOptions, deviceType: Exclude
         luma.createDevice({...common, type: 'webgl', adapters: [webgl2Adapter]});
 }
 
-/** Gets the WebGL compatibility context used by backend-neutral MapLibre structures. */
-function getCompatibilityContext(device: Awaited<ReturnType<typeof createDevice>>, options: RendererFactoryOptions): WebGL2RenderingContext {
-    if (device.type === 'webgl') return (device as WebGLDevice).gl;
-
-    const compatibilityCanvas = document.createElement('canvas');
-    const context = compatibilityCanvas.getContext('webgl2', options.canvasContextAttributes);
-    if (!context) throw new Error('Unable to create the internal WebGL2 compatibility context required by the luma renderer');
-    return context;
-}
-
 /** Initializes the renderer, including the explicit automatic fallback policy. */
 async function initializeLumaRenderer(options: RendererFactoryOptions, deviceType: LumaDeviceType): Promise<RendererBackendInitialization> {
     return selectLumaDevice(deviceType, async (selectedType) => {
         const device = await createDevice(options, selectedType);
         try {
             if (options.signal.aborted) throw new DOMException('Renderer initialization was aborted', 'AbortError');
-            const webGLContext = getCompatibilityContext(device, options);
             return {
-                webGLContext,
-                backend: new LumaRendererBackend(device, device.type === 'webgpu' ? webGLContext : null),
+                webGLContext: device.type === 'webgl' ? (device as WebGLDevice).gl : null,
+                backend: new LumaRendererBackend(device),
                 drawFunctions: lumaDrawFunctions
             };
         } catch (error) {

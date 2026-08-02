@@ -38,18 +38,15 @@ export class LumaRendererBackend implements RendererBackend {
     private uniformBufferCursor = 0;
     private resources = new Set<{destroy(): void}>();
     private unsupportedLayerIds = new Set<string>();
-    private compatibilityWebGLContext: WebGL2RenderingContext | null;
     private destroyed = false;
 
     /** Creates a luma lifecycle adapter for an initialized device. */
     constructor(
         device: Device,
-        compatibilityWebGLContext: WebGL2RenderingContext | null = null,
         uniformArenaByteLength: number = 1024 * 1024
     ) {
         this.device = device;
         this.uploadContext = new LumaUploadContext(device);
-        this.compatibilityWebGLContext = compatibilityWebGLContext;
         this.uniformArenaByteLength = uniformArenaByteLength;
         this.lost = device.lost.then(({message}) => new Error(`The luma ${device.type} device was lost: ${message}`));
     }
@@ -207,8 +204,6 @@ export class LumaRendererBackend implements RendererBackend {
         this.uniformArenas = [];
         for (const allocation of this.uniformBuffers) allocation.buffer.destroy();
         this.uniformBuffers = [];
-        this.compatibilityWebGLContext?.getExtension('WEBGL_lose_context')?.loseContext();
-        this.compatibilityWebGLContext = null;
         this.device.destroy();
     }
 }

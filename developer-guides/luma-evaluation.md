@@ -42,6 +42,7 @@ This prototype deliberately runs ahead of that sequence to answer specific Phase
 
 - The standard `maplibre-gl` entry does not import luma packages.
 - The optional `maplibre-gl/luma` entry creates a luma WebGL2 or WebGPU device with adapters passed directly to device creation.
+- WebGPU initialization does not create or request a WebGL compatibility context.
 - Background, fill, circle, line, raster, and an initial symbol path execute through luma core on planar Mercator maps.
 - Bucket CPU arrays and worker serialization remain unchanged.
 - Shared typed uniform layouts can populate both GLSL uniform blocks and WGSL bindings.

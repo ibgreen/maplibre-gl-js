@@ -92,7 +92,7 @@ export type RTTObject = {
 export class Painter {
     drawFunctions: DrawFunctions;
     rendererBackend: RendererBackend;
-    context: Context;
+    context: Context | null;
     uploadContext: RenderUploadContext;
     transform: IReadonlyTransform;
     renderToTexture: IRenderToTexture;
@@ -165,11 +165,13 @@ export class Painter {
     // every time the camera-matrix changes the terrain-facilitators will be redrawn.
     terrainFacilitator: {depthDirty: boolean; coordsDirty: boolean; matrix: mat4; renderTime: number};
 
-    constructor(gl: WebGL2RenderingContext, transform: IReadonlyTransform, drawFunctions: DrawFunctions = webglDrawFunctions, rendererBackend: RendererBackend = new WebGLRendererBackend()) {
+    constructor(gl: WebGL2RenderingContext | null, transform: IReadonlyTransform, drawFunctions: DrawFunctions = webglDrawFunctions, rendererBackend: RendererBackend = new WebGLRendererBackend()) {
         this.drawFunctions = drawFunctions;
         this.rendererBackend = rendererBackend;
-        this.context = new Context(gl, rendererBackend.device as BackendDevice | null);
-        this.uploadContext = rendererBackend.uploadContext ?? this.context;
+        this.context = gl ? new Context(gl, rendererBackend.device as BackendDevice | null) : null;
+        const uploadContext = rendererBackend.uploadContext ?? this.context;
+        if (!uploadContext) throw new Error('The renderer did not provide a WebGL context or an upload context');
+        this.uploadContext = uploadContext;
         this.transform = transform;
         this.layerOpacityFbo = null;
         this._tileTextures = {};
@@ -185,6 +187,15 @@ export class Painter {
         this.depthEpsilon = 1 / Math.pow(2, 16);
 
         this.crossTileSymbolIndex = new CrossTileSymbolIndex();
+    }
+
+    /**
+     * Requires the legacy WebGL context supplied by the classic renderer.
+     * Backend-neutral and luma code must use renderer contracts instead.
+     */
+    getWebGLContext(): Context {
+        if (!this.context) throw new Error('The active renderer does not provide a WebGL context');
+        return this.context;
     }
 
     /*
@@ -261,8 +272,8 @@ export class Painter {
         quadTriangleIndices.emplaceBack(1, 2, 3);
         this.quadTriangleIndexBuffer = uploadContext.createIndexBuffer(quadTriangleIndices);
 
-        const gl = this.context.gl;
-        this.stencilClearMode = new StencilMode({func: gl.ALWAYS, mask: 0}, 0x0, 0xFF, gl.ZERO, gl.ZERO, gl.ZERO);
+        const gl = this.context?.gl;
+        this.stencilClearMode = gl ? new StencilMode({func: gl.ALWAYS, mask: 0}, 0x0, 0xFF, gl.ZERO, gl.ZERO, gl.ZERO) : StencilMode.disabled;
 
         this.tileExtentMesh = new Mesh(this.tileExtentBuffer, this.quadTriangleIndexBuffer, this.tileExtentSegments);
     }
@@ -966,9 +977,7 @@ export class Painter {
             this.cache = {};
         }
 
-        if (this.context) {
-            if (this.rendererBackend.type === 'webgl') this.context.setDefault();
-        }
+        if (this.rendererBackend.type === 'webgl') this.getWebGLContext().setDefault();
         this.rendererBackend.destroy();
     }
 

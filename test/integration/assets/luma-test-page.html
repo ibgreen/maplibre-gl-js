@@ -49,7 +49,7 @@
 <body>
 <div id="map"></div>
 <div id="demo-controls" aria-label="Map renderer controls">
-    <strong class="demo-title">luma.gl port of MapLibre’s DrawFunctions interface</strong>
+    <strong class="demo-title">MapLibre graphics modernization · luma.gl Phase 5.1 evaluation</strong>
     <label>
         CARTO basemap
         <select id="basemap-select">
@@ -76,6 +76,27 @@
     import {createLumaRenderer} from '/src/luma-core/index.ts';
 
     maplibregl.setWorkerUrl('/dist/maplibre-gl-worker-dev.mjs');
+
+    let originalCanvasGetContext = null;
+    let webGLContextRequests = [];
+    window.beginWebGLContextTracking = () => {
+        if (originalCanvasGetContext) throw new Error('Canvas context tracking is already active');
+        originalCanvasGetContext = HTMLCanvasElement.prototype.getContext;
+        webGLContextRequests = [];
+        HTMLCanvasElement.prototype.getContext = function (contextType, ...attributes) {
+            if (contextType === 'webgl' || contextType === 'webgl2' || contextType === 'experimental-webgl') {
+                webGLContextRequests.push(contextType);
+            }
+            return originalCanvasGetContext.call(this, contextType, ...attributes);
+        };
+    };
+    window.endWebGLContextTracking = () => {
+        const requests = webGLContextRequests.slice();
+        if (originalCanvasGetContext) HTMLCanvasElement.prototype.getContext = originalCanvasGetContext;
+        originalCanvasGetContext = null;
+        webGLContextRequests = [];
+        return requests;
+    };
 
     const CARTO_ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>';
     const CARTO_BASEMAPS = {

@@ -236,10 +236,8 @@ export class TileManager extends Evented {
      * @internal
      */
     prepareLuma(context: RenderUploadContext): void {
-        if (this._source.prepare) {
-            this._source.prepare();
-        }
-
+        // Image, video, and canvas source preparation still creates legacy WebGL textures.
+        // Those source types remain unsupported until they have backend-neutral uploads.
         this._state.coalesceChanges(this._inViewTiles, this.map ? this.map.painter : null);
         for (const tile of this._inViewTiles.getAllTiles()) {
             tile.uploadLuma(context);

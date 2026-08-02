@@ -23,7 +23,7 @@ export type RendererFactoryOptions = {
 };
 
 export type RendererBackendInitialization = {
-    webGLContext: WebGL2RenderingContext;
+    webGLContext: WebGL2RenderingContext | null;
     backend: RendererBackend;
     drawFunctions: DrawFunctions;
 };

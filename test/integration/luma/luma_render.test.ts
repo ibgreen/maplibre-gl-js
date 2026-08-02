@@ -65,6 +65,8 @@ declare global {
         renderLumaStyle: (style: object, rendererType: RendererType) => Promise<RenderResult>;
         reloadLumaStyle: (style: object, reloadCount: number) => Promise<{counts: ResourceCounts[]; errors: string[]}>;
         removeLumaMap: () => void;
+        beginWebGLContextTracking: () => void;
+        endWebGLContextTracking: () => string[];
         lumaTestReady: boolean;
     }
 }
@@ -102,6 +104,24 @@ describe('luma browser rendering', () => {
         await browser?.close();
         await server?.close();
     });
+
+    test('WebGPU initialization never requests a WebGL context', async () => {
+        const style = {
+            version: 8,
+            sources: {},
+            layers: [{id: 'background', type: 'background', paint: {'background-color': '#336699'}}]
+        };
+        await page.evaluate(() => window.beginWebGLContextTracking());
+        try {
+            await renderFixture(page, style, 'webgpu');
+            expect(await page.evaluate(() => window.endWebGLContextTracking())).toEqual([]);
+        } finally {
+            await page.evaluate(() => {
+                window.endWebGLContextTracking();
+                window.removeLumaMap();
+            });
+        }
+    }, 30000);
 
     const fixtures = [
         ['solid background', 'background-color/literal', 0.00025],
