@@ -1,8 +1,12 @@
 import type {RenderPipeline, ShaderLayout, Texture, Sampler} from '@luma.gl/core';
 
 import {coveringTiles} from '../geo/projection/covering_tiles.ts';
+import {
+    backgroundPatternUniformValues,
+    backgroundUniformBlockTypes,
+    backgroundUniformValues
+} from '../render/background_uniforms.ts';
 import {premultiplyAlpha} from '../util/image.ts';
-import {backgroundPatternUniformValues} from '../webgl/program/background_program.ts';
 import {drawIndexed, getVertexArray} from './luma_resources.ts';
 import type {LumaRendererBackend} from './luma_renderer_backend.ts';
 import {defineUniformBlock, type UniformPacking} from '../render/uniform_abi.ts';
@@ -13,30 +17,13 @@ import type {BackgroundStyleLayer} from '../style/style_layer/background_style_l
 import type {TileManager} from '../tile/tile_manager.ts';
 import type {OverscaledTileID} from '../tile/tile_id.ts';
 
-const BACKGROUND_TILE_UNIFORM_BLOCK = defineUniformBlock('tile', {
-    u_matrix: 'mat4x4<f32>'
-} as const);
+const BACKGROUND_TILE_UNIFORM_BLOCK = defineUniformBlock('tile', backgroundUniformBlockTypes.solid.tile);
 
-const BACKGROUND_LAYER_UNIFORM_BLOCK = defineUniformBlock('layer', {
-    u_color: 'vec4<f32>',
-    u_opacity_padding: 'vec4<f32>'
-} as const);
+const BACKGROUND_LAYER_UNIFORM_BLOCK = defineUniformBlock('layer', backgroundUniformBlockTypes.solid.layer);
 
-const BACKGROUND_PATTERN_TILE_UNIFORM_BLOCK = defineUniformBlock('tile', {
-    u_matrix: 'mat4x4<f32>',
-    u_pixel_coord_upper: 'vec2<f32>',
-    u_pixel_coord_lower: 'vec2<f32>',
-    u_tile_units_to_pixels_padding: 'vec4<f32>'
-} as const);
+const BACKGROUND_PATTERN_TILE_UNIFORM_BLOCK = defineUniformBlock('tile', backgroundUniformBlockTypes.pattern.tile);
 
-const BACKGROUND_PATTERN_LAYER_UNIFORM_BLOCK = defineUniformBlock('layer', {
-    u_pattern_a: 'vec4<f32>',
-    u_pattern_b: 'vec4<f32>',
-    u_pattern_sizes: 'vec4<f32>',
-    u_scale_mix_opacity: 'vec4<f32>',
-    u_texsize: 'vec2<f32>',
-    u_props_padding: 'vec2<f32>'
-} as const);
+const BACKGROUND_PATTERN_LAYER_UNIFORM_BLOCK = defineUniformBlock('layer', backgroundUniformBlockTypes.pattern.layer);
 
 function createBackgroundShaderLayout(pattern: boolean, packing: UniformPacking): ShaderLayout {
     const tileUniformBlock = pattern ? BACKGROUND_PATTERN_TILE_UNIFORM_BLOCK : BACKGROUND_TILE_UNIFORM_BLOCK;
@@ -259,25 +246,26 @@ export function drawLumaBackground(painter: Painter, _tileManager: TileManager, 
             const values = backgroundPatternUniformValues(opacity, painter, image, {tileID, tileSize}, layer.getCrossfadeParameters());
             tileData = BACKGROUND_PATTERN_TILE_UNIFORM_BLOCK.pack({
                 u_matrix: projectionData.mainMatrix,
-                u_pixel_coord_upper: values.u_pixel_coord_upper as [number, number],
-                u_pixel_coord_lower: values.u_pixel_coord_lower as [number, number],
-                u_tile_units_to_pixels_padding: [values.u_tile_units_to_pixels as number, 0, 0, 0]
+                u_pixel_coord_upper: values.u_pixel_coord_upper,
+                u_pixel_coord_lower: values.u_pixel_coord_lower,
+                u_tile_units_to_pixels_padding: [values.u_tile_units_to_pixels, 0, 0, 0]
             }, packing);
             layerData = BACKGROUND_PATTERN_LAYER_UNIFORM_BLOCK.pack({
-                u_pattern_a: [...(values.u_pattern_tl_a as [number, number]), ...(values.u_pattern_br_a as [number, number])],
-                u_pattern_b: [...(values.u_pattern_tl_b as [number, number]), ...(values.u_pattern_br_b as [number, number])],
-                u_pattern_sizes: [...(values.u_pattern_size_a as [number, number]), ...(values.u_pattern_size_b as [number, number])],
-                u_scale_mix_opacity: [values.u_scale_a as number, values.u_scale_b as number, values.u_mix as number, opacity],
-                u_texsize: values.u_texsize as [number, number],
+                u_pattern_a: [...values.u_pattern_tl_a, ...values.u_pattern_br_a],
+                u_pattern_b: [...values.u_pattern_tl_b, ...values.u_pattern_br_b],
+                u_pattern_sizes: [...values.u_pattern_size_a, ...values.u_pattern_size_b],
+                u_scale_mix_opacity: [values.u_scale_a, values.u_scale_b, values.u_mix, values.u_opacity],
+                u_texsize: values.u_texsize,
                 u_props_padding: [0, 0]
             }, packing);
             const atlas = getAtlasResources(backend, painter.imageManager);
             textureBindings = {PatternSampler: atlas.sampler, PatternTexture: atlas.texture};
         } else {
+            const solidUniformValues = backgroundUniformValues(opacity, color);
             tileData = BACKGROUND_TILE_UNIFORM_BLOCK.pack({u_matrix: projectionData.mainMatrix}, packing);
             layerData = BACKGROUND_LAYER_UNIFORM_BLOCK.pack({
-                u_color: [color.r, color.g, color.b, color.a],
-                u_opacity_padding: [opacity, 0, 0, 0]
+                u_color: [solidUniformValues.u_color.r, solidUniformValues.u_color.g, solidUniformValues.u_color.b, solidUniformValues.u_color.a],
+                u_opacity_padding: [solidUniformValues.u_opacity, 0, 0, 0]
             }, packing);
         }
 
