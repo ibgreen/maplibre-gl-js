@@ -20,6 +20,32 @@ The intended order of work remains:
 
 This prototype deliberately runs ahead of that sequence to answer specific Phase 5 questions. Work extracted from it should use the terminology and contracts selected by the earlier roadmap phases. In particular, the experimental `DrawFunctions` seam should converge with the planned Drawable architecture rather than become a competing public renderer SPI.
 
+## Relationship to ongoing and prior work
+
+The prototype is informed by two related efforts and should be reviewed as a continuation of that work, not as a replacement for it:
+
+- The milestone 2.1 Drawable and UBO design discussed in [PR #7646](https://github.com/maplibre/maplibre-gl-js/pull/7646) is the authority for the eventual JavaScript renderer contract. Birk's more complete design should supersede any incompatible prototype types when it lands. Until then, this branch deliberately does not introduce a competing `Drawable` class or freeze the closed PR's WebGL-specific draft API.
+- Mark Wilson's [`mwilsnd/luma` branch](https://github.com/mwilsnd/maplibre-gl-js/tree/luma) is the direct earlier luma prototype and remains an implementation reference. It established useful evidence around core render pipelines, uniform buffers, data-driven paint attributes, bucket resources, blending, depth sublayers, clipping masks, pattern fills, circle ordering, lines, and backgrounds.
+
+The current prototype keeps Mark's strongest architectural direction—using `@luma.gl/core` resources directly and preserving existing bucket data—while isolating luma behind an optional entry, adding a real WebGPU path, and avoiding a WebGL compatibility context. The rewrite is not a judgment that the earlier work was disposable. Before each layer family is considered complete, its behavior should be compared with Mark's branch so that working cases and lessons are not lost.
+
+### Mark branch comparison
+
+| Earlier prototype result | Current status | Follow-up before parity |
+| --- | --- | --- |
+| Core pipelines and uniform buffers | Retained with typed GLSL/WGSL block schemas | Adapt binding ownership and lifetimes to the milestone 2.1 contract |
+| Data-driven and composite paint attributes | Retained for the current fill, circle, line, and symbol paths | Add shared fixtures for expression interpolation and feature-state revisions |
+| Bucket-associated GPU resources | Retained behind backend-owned upload/resource registries | Reconcile registry ownership with the planned Drawable and dual-buffer contracts |
+| Blending and depth sublayers | Retained for implemented planar paths | Add shared classic/luma assertions for every pass and sublayer |
+| Circle sort keys | Retained | Add an explicit cross-backend ordering fixture |
+| Background and fill patterns | Background patterns retained; fill patterns remain unsupported | Port fill patterns after texture and clipping ownership are settled |
+| Clipping masks | Not yet retained in the context-free WebGPU path | Treat this as the next render-pass/lifecycle milestone, not a layer-local workaround |
+| Line and background layer coverage | Retained for the demonstrated planar cases | Compare edge cases and shader behavior against Mark's fixtures and commits |
+
+### Authority and compatibility rule
+
+Renderer-neutral files in `src/render` are intended to be adaptable inputs to milestone 2.1, not a parallel architecture. If Birk's contract selects different names, binding slots, object ownership, or update lifetimes, the prototype should adapt to it. The luma implementation must remain capable of consuming that contract without requiring the contract to depend on luma.
+
 ## Surface comparison
 
 | MapLibre graphics requirement | luma core surface | Prototype evidence | Remaining evaluation gap |
@@ -61,14 +87,36 @@ These results demonstrate feasibility, not complete renderer parity. Terrain, gl
 - Treat the roadmap Drawable contract as authoritative when it becomes available.
 - Preserve explicit device selection: automatic mode may fall back, while explicit WebGL2 and WebGPU modes must fail rather than silently switch APIs.
 
+## Upstream candidate boundaries
+
+The branch contains different classes of work that should not be proposed as one pull request:
+
+| Area | Intended disposition | Review boundary |
+| --- | --- | --- |
+| Renderer-neutral upload, uniform schemas, and value builders in `src/render` | Candidate design input for roadmap Phases 2 and 4 | Must remain useful to the classic renderer and adapt to milestone 2.1 without importing luma |
+| Existing WebGL wrappers consuming neutral values | Small migration candidates | No rendering or public API change; existing tests and images remain authoritative |
+| `RendererBackend` lifecycle seam | Phase 4 design input | Keep internal until lifecycle, loss, RTT, clipping, and custom-layer requirements are agreed |
+| `src/luma-core` and `maplibre-gl/luma` | Phase 5 evaluation code | Keep optional and experimental; do not make upstream infrastructure depend on it |
+| Demo and GitHub Pages workflow | Review aid | Present feasibility and gaps accurately; do not imply renderer parity or adoption |
+
+An upstream PR should satisfy all of these guardrails:
+
+1. It is useful without adopting luma and does not add luma to the default bundle or declarations.
+2. It preserves the classic renderer's behavior and keeps public renderer internals opaque.
+3. It states which roadmap phase and milestone contract it serves.
+4. It identifies the corresponding behavior in Mark's branch and whether that behavior is retained, deferred, or intentionally changed.
+5. It contains focused ownership, destruction, and render-parity tests appropriate to its scope.
+6. It is small enough to rework or discard if the authoritative Drawable contract differs.
+
 ## Proposed extraction order
 
-1. **Initialization invariant:** make WebGPU initialization independent of any WebGL context and enforce this in a browser test.
-2. **Drawable bridge:** translate the experimental draw table into the Phase 2 Drawable contract, starting with background.
-3. **Shared UBO ABI:** connect the prototype's typed uniform layouts to the Phase 2.1 WebGL2 UBO implementation.
-4. **Render-pass contract:** align frame lifecycle, stencil clipping, and render-to-texture with Phase 4.2.
-5. **Dual resource ownership:** evolve the upload seam into Phase 4.3 buffer, texture, revision, and destruction infrastructure.
-6. **Layer sequence:** validate background, fill, circle, and line in the Phase 4.4 through 4.7 order before proposing later layer work.
+1. **Initialization invariant — demonstrated:** WebGPU initialization is independent of any WebGL context and enforced by a browser test.
+2. **Renderer-neutral upload seam — demonstrated:** bucket uploads can target backend-owned resources without requiring a MapLibre WebGL `Context`.
+3. **Shared UBO data contracts — in evaluation:** typed layouts and values are shared for background and fill without making the classic renderer depend on luma.
+4. **Drawable bridge — intentionally deferred:** adapt the experimental draw table only after the authoritative milestone 2.1 contract is available.
+5. **Render-pass contract:** align frame lifecycle, stencil clipping, and render-to-texture with Phase 4.2, using Mark's depth and clipping work as a behavioral reference.
+6. **Dual resource ownership:** evolve the upload seam into Phase 4.3 buffer, texture, revision, destruction, and device-loss infrastructure.
+7. **Layer sequence:** validate background, fill, circle, and line in the Phase 4.4 through 4.7 order before proposing later layer work.
 
 Each extraction should be reviewable and useful without requiring MapLibre to adopt luma. Luma-specific code should remain in the optional entry until the Phase 5 evaluation reaches an explicit adopt, partially adopt, or retain-direct-backends decision.
 
