@@ -5,7 +5,7 @@ import {translatePosition} from '../util/util.ts';
 import {evaluateSizeForZoom} from '../symbol/symbol_size.ts';
 import {createBufferLayout, drawIndexed, getVertexArray} from './luma_resources.ts';
 import type {LumaRendererBackend} from './luma_renderer_backend.ts';
-import {defineUniformBlock, type UniformPacking} from './uniform_abi.ts';
+import {defineUniformBlock, type UniformPacking} from '../render/uniform_abi.ts';
 
 import type {AttributeShaderType, RenderPipeline, Sampler, ShaderLayout, Texture} from '@luma.gl/core';
 import type {PaintAttribute} from '../data/program_configuration.ts';

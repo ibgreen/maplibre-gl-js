@@ -5,7 +5,7 @@ import {premultiplyAlpha} from '../util/image.ts';
 import {backgroundPatternUniformValues} from '../webgl/program/background_program.ts';
 import {drawIndexed, getVertexArray} from './luma_resources.ts';
 import type {LumaRendererBackend} from './luma_renderer_backend.ts';
-import {defineUniformBlock, type UniformPacking} from './uniform_abi.ts';
+import {defineUniformBlock, type UniformPacking} from '../render/uniform_abi.ts';
 
 import type {Painter, RenderOptions} from '../render/painter.ts';
 import type {ImageManager} from '../render/image_manager.ts';
