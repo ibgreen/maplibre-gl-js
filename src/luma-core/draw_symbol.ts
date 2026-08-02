@@ -5,6 +5,7 @@ import {translatePosition} from '../util/util.ts';
 import {evaluateSizeForZoom} from '../symbol/symbol_size.ts';
 import {createBufferLayout, drawIndexed, getVertexArray} from './luma_resources.ts';
 import type {LumaRendererBackend} from './luma_renderer_backend.ts';
+import {defineUniformBlock, type UniformPacking} from './uniform_abi.ts';
 
 import type {AttributeShaderType, RenderPipeline, Sampler, ShaderLayout, Texture} from '@luma.gl/core';
 import type {PaintAttribute} from '../data/program_configuration.ts';
@@ -46,6 +47,21 @@ const SHADER_NAMES: Record<string, string> = {
     'icon-halo-blur': 'halo_blur'
 };
 
+const SYMBOL_TILE_UNIFORM_BLOCK = defineUniformBlock('tile', {
+    u_matrix: 'mat4x4<f32>',
+    u_viewport: 'vec4<f32>',
+    u_translation_texsize: 'vec4<f32>',
+    u_size: 'vec4<f32>',
+    u_factors0: 'vec4<f32>',
+    u_factors1: 'vec4<f32>'
+} as const);
+
+const SYMBOL_LAYER_UNIFORM_BLOCK = defineUniformBlock('layer', {
+    u_fill_color: 'vec4<f32>',
+    u_halo_color: 'vec4<f32>',
+    u_style: 'vec4<f32>'
+} as const);
+
 type SymbolPipeline = {pipeline: RenderPipeline; shaderLayout: ShaderLayout};
 type SymbolAtlasResources = {
     glyphTexture?: Texture;
@@ -72,7 +88,7 @@ function getProperties(isText: boolean): readonly string[] {
     return isText ? TEXT_PROPERTIES : ICON_PROPERTIES;
 }
 
-function createShaderLayout(attributes: PaintAttribute[], webGPU: boolean): ShaderLayout {
+function createShaderLayout(attributes: PaintAttribute[], webGPU: boolean, packing: UniformPacking): ShaderLayout {
     return {
         attributes: [
             {name: 'a_pos_offset', location: 0, type: webGPU ? 'vec4<i32>' : 'vec4<f32>'},
@@ -87,10 +103,10 @@ function createShaderLayout(attributes: PaintAttribute[], webGPU: boolean): Shad
             }))
         ],
         bindings: [
-            {name: 'Drawable', type: 'uniform', group: 0, location: 0},
-            {name: 'Props', type: 'uniform', group: 0, location: 1},
-            {name: 'AtlasSampler', type: 'sampler', group: 0, location: 2},
-            {name: 'AtlasTexture', type: 'texture', group: 0, location: 3}
+            SYMBOL_TILE_UNIFORM_BLOCK.getBinding(packing),
+            SYMBOL_LAYER_UNIFORM_BLOCK.getBinding(packing),
+            {name: 'AtlasSampler', type: 'sampler', group: 0, location: 4},
+            {name: 'AtlasTexture', type: 'texture', group: 0, location: 5}
         ]
     };
 }
@@ -111,11 +127,11 @@ function createEvaluation(attribute: PaintAttribute, properties: readonly string
     }
     if (attribute.valueType === 'color') {
         return attribute.kind === 'composite' ?
-            `${shaderName} = mix(decodeColor(input.${attribute.name}.xy), decodeColor(input.${attribute.name}.zw), drawable.${factorName});` :
+            `${shaderName} = mix(decodeColor(input.${attribute.name}.xy), decodeColor(input.${attribute.name}.zw), tile.u_${factorName});` :
             `${shaderName} = decodeColor(input.${attribute.name});`;
     }
     return attribute.kind === 'composite' ?
-        `${shaderName} = mix(input.${attribute.name}.x, input.${attribute.name}.y, drawable.${factorName});` :
+        `${shaderName} = mix(input.${attribute.name}.x, input.${attribute.name}.y, tile.u_${factorName});` :
         `${shaderName} = input.${attribute.name};`;
 }
 
@@ -127,15 +143,8 @@ function createGLSL(attributes: PaintAttribute[], isText: boolean, sdf: boolean)
     return {
         vertex: `#version 300 es
 precision highp float;
-layout(std140) uniform Drawable {
-    mat4 u_matrix;
-    vec4 u_viewport;
-    vec4 u_translation_texsize;
-    vec4 u_size;
-    vec4 u_factors0;
-    vec4 u_factors1;
-};
-layout(std140) uniform Props { vec4 u_fill_color; vec4 u_halo_color; vec4 u_style; };
+${SYMBOL_TILE_UNIFORM_BLOCK.glslDeclaration}
+${SYMBOL_LAYER_UNIFORM_BLOCK.glslDeclaration}
 layout(location = 0) in vec4 a_pos_offset;
 layout(location = 1) in vec4 a_data;
 layout(location = 2) in vec4 a_pixeloffset;
@@ -219,15 +228,10 @@ function createWGSL(attributes: PaintAttribute[], isText: boolean, sdf: boolean)
         `@location(${ATTRIBUTE_LOCATIONS[attribute.property]}) ${attribute.name}: ${getAttributeType(attribute)}`).join(',\n    ');
     const evaluations = attributes.map((attribute) => createEvaluation(attribute, properties, 'wgsl')).join('\n    ');
     return `
-struct DrawableUniforms {
-    matrix: mat4x4<f32>, viewport: vec4<f32>, translationTextureSize: vec4<f32>, size: vec4<f32>,
-    factors0: vec4<f32>, factors1: vec4<f32>
-};
-struct PropsUniforms { fillColor: vec4<f32>, haloColor: vec4<f32>, style: vec4<f32> };
-@group(0) @binding(0) var<uniform> drawable: DrawableUniforms;
-@group(0) @binding(1) var<uniform> props: PropsUniforms;
-@group(0) @binding(2) var AtlasSampler: sampler;
-@group(0) @binding(3) var AtlasTexture: texture_2d<f32>;
+${SYMBOL_TILE_UNIFORM_BLOCK.wgslDeclaration}
+${SYMBOL_LAYER_UNIFORM_BLOCK.wgslDeclaration}
+@group(0) @binding(4) var AtlasSampler: sampler;
+@group(0) @binding(5) var AtlasTexture: texture_2d<f32>;
 struct VertexInput {
     @location(0) a_pos_offset: vec4<i32>,
     @location(1) a_data: vec4<u32>,
@@ -248,17 +252,17 @@ fn unpackFloat(packedValue: f32) -> vec2<f32> {
 fn decodeColor(encodedColor: vec2<f32>) -> vec4<f32> { return vec4<f32>(unpackFloat(encodedColor.x), unpackFloat(encodedColor.y)) / 255.0; }
 @vertex fn vertexMain(input: VertexInput) -> VertexOutput {
     var output: VertexOutput;
-    var fill_color = props.fillColor; var halo_color = props.haloColor;
-    var opacity = props.style.x; var halo_width = props.style.y; var halo_blur = props.style.z;
+    var fill_color = layer.u_fill_color; var halo_color = layer.u_halo_color;
+    var opacity = layer.u_style.x; var halo_width = layer.u_style.y; var halo_blur = layer.u_style.z;
     ${evaluations}
     let data = vec4<f32>(input.a_data);
-    var size = drawable.size.y;
+    var size = tile.u_size.y;
     let packedSize = floor(data.z * 0.5);
-    if (drawable.size.z < 0.5 && drawable.size.w < 0.5) { size = mix(packedSize, data.w, drawable.size.x) / 128.0; }
-    else if (drawable.size.z > 0.5 && drawable.size.w < 0.5) { size = packedSize / 128.0; }
-    let anchor = input.a_projected_pos.xy + drawable.translationTextureSize.xy;
-    var position = drawable.matrix * vec4<f32>(anchor, 0.0, 1.0);
-    let perspectiveRatio = clamp(0.5 + 0.5 * drawable.viewport.z / max(position.w, 0.000001), 0.0, 4.0);
+    if (tile.u_size.z < 0.5 && tile.u_size.w < 0.5) { size = mix(packedSize, data.w, tile.u_size.x) / 128.0; }
+    else if (tile.u_size.z > 0.5 && tile.u_size.w < 0.5) { size = packedSize / 128.0; }
+    let anchor = input.a_projected_pos.xy + tile.u_translation_texsize.xy;
+    var position = tile.u_matrix * vec4<f32>(anchor, 0.0, 1.0);
+    let perspectiveRatio = clamp(0.5 + 0.5 * tile.u_viewport.z / max(position.w, 0.000001), 0.0, 4.0);
     size *= perspectiveRatio;
     let fontScale = ${isText ? 'size / 24.0' : 'size'};
     let minimumFontScale = vec2<f32>(input.a_pixeloffset.zw) / 256.0;
@@ -267,21 +271,21 @@ fn decodeColor(encodedColor: vec2<f32>) -> vec4<f32> { return vec4<f32>(unpackFl
     let angle = -input.a_projected_pos.z;
     let angleSin = sin(angle); let angleCos = cos(angle);
     let rotated = vec2<f32>(offset.x * angleCos - offset.y * angleSin, offset.x * angleSin + offset.y * angleCos);
-    position.x += rotated.x * drawable.viewport.x * position.w;
-    position.y += rotated.y * drawable.viewport.y * position.w;
+    position.x += rotated.x * tile.u_viewport.x * position.w;
+    position.y += rotated.y * tile.u_viewport.y * position.w;
     let packedOpacity = f32(input.a_fade_opacity);
     let currentOpacity = floor(packedOpacity / 2.0) / 127.0;
     let targetOpacity = packedOpacity - 2.0 * floor(packedOpacity / 2.0);
-    let fade = clamp(currentOpacity + select(-drawable.viewport.w, drawable.viewport.w, targetOpacity > 0.5), 0.0, 1.0);
+    let fade = clamp(currentOpacity + select(-tile.u_viewport.w, tile.u_viewport.w, targetOpacity > 0.5), 0.0, 1.0);
     let totalOpacity = opacity * fade;
     if (totalOpacity < 0.01) { position = vec4<f32>(-2.0, -2.0, -2.0, 1.0); }
     position.z = (position.z + position.w) * 0.5;
     output.position = position;
-    output.textureCoordinate = data.xy / drawable.translationTextureSize.zw;
+    output.textureCoordinate = data.xy / tile.u_translation_texsize.zw;
     output.fillColor = fill_color;
     output.haloColor = halo_color;
     output.style = vec4<f32>(totalOpacity, halo_width, halo_blur, max(fontScale, 0.000001));
-    output.pixelRatio = props.style.w;
+    output.pixelRatio = layer.u_style.w;
     return output;
 }
 @fragment fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
@@ -319,7 +323,8 @@ function getPipeline(
     if (cached) return cached;
 
     const device = backend.device;
-    const shaderLayout = createShaderLayout(attributes, device.type === 'webgpu');
+    const packing = device.type === 'webgpu' ? 'wgsl-uniform' : 'std140';
+    const shaderLayout = createShaderLayout(attributes, device.type === 'webgpu', packing);
     let vertexShader;
     let fragmentShader;
     if (device.type === 'webgpu') {
@@ -416,6 +421,7 @@ function drawSymbolBuffers(
     if (!buffers?.segments.get().length || !buffers.hasVisibleVertices || !buffers.layoutVertexBuffer?.lumaBuffer ||
         !buffers.dynamicLayoutVertexBuffer?.lumaBuffer || !buffers.opacityVertexBuffer?.lumaBuffer || !buffers.indexBuffer?.lumaBuffer) return;
     const backend = painter.rendererBackend as LumaRendererBackend;
+    const packing = backend.device.type === 'webgpu' ? 'wgsl-uniform' : 'std140';
     const atlasResources = getAtlasResources(backend, tile);
     const sdf = isText || bucket.sdfIcons;
     const atlasTexture = isText ? atlasResources.glyphTexture : atlasResources.imageTexture;
@@ -445,49 +451,55 @@ function drawSymbolBuffers(
         [tile.glyphAtlasImage.width, tile.glyphAtlasImage.height] :
         [tile.imageAtlas.image.width, tile.imageAtlas.image.height];
     const projectionData = painter.transform.getProjectionData({overscaledTileID: coordinate, applyGlobeMatrix: false, applyTerrainMatrix: false});
-    const drawableData = new Float32Array(36);
-    drawableData.set(projectionData.mainMatrix, 0);
-    drawableData.set([
-        2 / painter.width,
-        -2 / painter.height,
-        painter.transform.cameraToCenterDistance,
-        painter.options.fadeDuration ? painter.symbolFadeChange : 1
-    ], 16);
-    drawableData.set([...translation, ...textureSize], 20);
-    drawableData.set([
-        size.uSizeT,
-        size.uSize,
-        Number(sizeData.kind === 'constant' || sizeData.kind === 'source'),
-        Number(sizeData.kind === 'constant' || sizeData.kind === 'camera')
-    ], 24);
+    const factors0 = [0, 0, 0, 0];
+    const factors1 = [0, 0, 0, 0];
     for (const attribute of attributes) {
         const propertyIndex = properties.indexOf(attribute.property);
-        if (propertyIndex >= 0) drawableData[28 + propertyIndex] = attribute.interpolationFactor;
+        if (propertyIndex >= 0) (propertyIndex < 4 ? factors0 : factors1)[propertyIndex % 4] = attribute.interpolationFactor;
     }
+    const tileData = SYMBOL_TILE_UNIFORM_BLOCK.pack({
+        u_matrix: projectionData.mainMatrix,
+        u_viewport: [
+            2 / painter.width,
+            -2 / painter.height,
+            painter.transform.cameraToCenterDistance,
+            painter.options.fadeDuration ? painter.symbolFadeChange : 1
+        ],
+        u_translation_texsize: [...translation, ...textureSize],
+        u_size: [
+            size.uSizeT,
+            size.uSize,
+            Number(sizeData.kind === 'constant' || sizeData.kind === 'source'),
+            Number(sizeData.kind === 'constant' || sizeData.kind === 'camera')
+        ],
+        u_factors0: factors0,
+        u_factors1: factors1
+    }, packing);
 
     const prefix = isText ? 'text' : 'icon';
     const fillColor = (layer.paint as any).get(`${prefix}-color`).constantOr(Color.black);
     const haloColor = (layer.paint as any).get(`${prefix}-halo-color`).constantOr(Color.transparent);
-    const propsData = new Float32Array(12);
-    propsData.set(getColorData(fillColor), 0);
-    propsData.set(getColorData(haloColor), 4);
-    propsData.set([
-        (layer.paint as any).get(`${prefix}-opacity`).constantOr(1),
-        (layer.paint as any).get(`${prefix}-halo-width`).constantOr(0),
-        (layer.paint as any).get(`${prefix}-halo-blur`).constantOr(0),
-        painter.pixelRatio
-    ], 8);
+    const layerData = SYMBOL_LAYER_UNIFORM_BLOCK.pack({
+        u_fill_color: getColorData(fillColor),
+        u_halo_color: getColorData(haloColor),
+        u_style: [
+            (layer.paint as any).get(`${prefix}-opacity`).constantOr(1),
+            (layer.paint as any).get(`${prefix}-halo-width`).constantOr(0),
+            (layer.paint as any).get(`${prefix}-halo-blur`).constantOr(0),
+            painter.pixelRatio
+        ]
+    }, packing);
 
     const sampler = getSampler(backend);
     for (const segment of buffers.segments.get()) {
         const vertexArray = getVertexArray(backend.device, `${pipeline.id}-${segment.vertexOffset}`, shaderLayout, vertexBuffers, buffers.indexBuffer, segment.vertexOffset);
-        const drawable = backend.writeUniforms(drawableData);
-        const props = backend.writeUniforms(propsData);
+        const tileUniforms = backend.writeUniforms(tileData);
+        const layerUniforms = backend.writeUniforms(layerData);
         const depth = 1 - ((1 + painter.currentLayer) * painter.numSublayers) * painter.depthEpsilon;
         backend.getRenderPass().setParameters({viewport: [0, 0, painter.width, painter.height, depth, depth]});
         drawIndexed(pipeline, backend.getRenderPass(), vertexArray, segment, {
-            Drawable: drawable,
-            Props: props,
+            Tile: tileUniforms,
+            Layer: layerUniforms,
             AtlasSampler: sampler,
             AtlasTexture: atlasTexture
         });

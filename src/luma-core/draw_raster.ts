@@ -2,6 +2,7 @@ import type {RenderPipeline, Sampler, ShaderLayout, Texture} from '@luma.gl/core
 
 import {drawIndexed, getVertexArray} from './luma_resources.ts';
 import type {LumaRendererBackend} from './luma_renderer_backend.ts';
+import {defineUniformBlock, type UniformPacking} from './uniform_abi.ts';
 
 import type {Painter, RenderOptions} from '../render/painter.ts';
 import type {RasterStyleLayer} from '../style/style_layer/raster_style_layer.ts';
@@ -9,19 +10,30 @@ import type {Tile} from '../tile/tile.ts';
 import type {TileManager} from '../tile/tile_manager.ts';
 import type {OverscaledTileID} from '../tile/tile_id.ts';
 
-const RASTER_SHADER_LAYOUT: ShaderLayout = {
-    attributes: [{name: 'a_pos', location: 0, type: 'vec2<i32>'}],
-    bindings: [
-        {name: 'Drawable', type: 'uniform', group: 0, location: 0},
-        {name: 'Props', type: 'uniform', group: 0, location: 1},
-        {name: 'RasterSampler', type: 'sampler', group: 0, location: 2},
-        {name: 'RasterTexture', type: 'texture', group: 0, location: 3}
-    ]
-};
+const RASTER_TILE_UNIFORM_BLOCK = defineUniformBlock('tile', {
+    u_matrix: 'mat4x4<f32>'
+} as const);
+
+const RASTER_LAYER_UNIFORM_BLOCK = defineUniformBlock('layer', {
+    u_values0: 'vec4<f32>',
+    u_values1: 'vec4<f32>'
+} as const);
+
+function createRasterShaderLayout(packing: UniformPacking): ShaderLayout {
+    return {
+        attributes: [{name: 'a_pos', location: 0, type: 'vec2<i32>'}],
+        bindings: [
+            RASTER_TILE_UNIFORM_BLOCK.getBinding(packing),
+            RASTER_LAYER_UNIFORM_BLOCK.getBinding(packing),
+            {name: 'RasterSampler', type: 'sampler', group: 0, location: 4},
+            {name: 'RasterTexture', type: 'texture', group: 0, location: 5}
+        ]
+    };
+}
 
 const RASTER_GLSL_VERTEX = `#version 300 es
 precision highp float;
-layout(std140) uniform Drawable { mat4 u_matrix; };
+${RASTER_TILE_UNIFORM_BLOCK.glslDeclaration}
 layout(location = 0) in ivec2 a_pos;
 out vec2 v_tex;
 void main() {
@@ -33,10 +45,7 @@ void main() {
 
 const RASTER_GLSL_FRAGMENT = `#version 300 es
 precision highp float;
-layout(std140) uniform Props {
-    vec4 u_values0;
-    vec4 u_values1;
-};
+${RASTER_LAYER_UNIFORM_BLOCK.glslDeclaration}
 uniform sampler2D RasterTexture;
 in vec2 v_tex;
 out vec4 fragColor;
@@ -58,18 +67,16 @@ void main() {
 `;
 
 const RASTER_WGSL = `
-struct DrawableUniforms { matrix: mat4x4<f32> };
-struct PropsUniforms { values0: vec4<f32>, values1: vec4<f32> };
-@group(0) @binding(0) var<uniform> drawable: DrawableUniforms;
-@group(0) @binding(1) var<uniform> props: PropsUniforms;
-@group(0) @binding(2) var RasterSampler: sampler;
-@group(0) @binding(3) var RasterTexture: texture_2d<f32>;
+${RASTER_TILE_UNIFORM_BLOCK.wgslDeclaration}
+${RASTER_LAYER_UNIFORM_BLOCK.wgslDeclaration}
+@group(0) @binding(4) var RasterSampler: sampler;
+@group(0) @binding(5) var RasterTexture: texture_2d<f32>;
 struct VertexInput { @location(0) position: vec2<i32> };
 struct VertexOutput { @builtin(position) position: vec4<f32>, @location(0) textureCoordinate: vec2<f32> };
 @vertex fn vertexMain(input: VertexInput) -> VertexOutput {
     var output: VertexOutput;
     let rawPosition = vec2<f32>(input.position);
-    var position = drawable.matrix * vec4<f32>(rawPosition, 0.0, 1.0);
+    var position = tile.u_matrix * vec4<f32>(rawPosition, 0.0, 1.0);
     position.z = (position.z + position.w) * 0.5;
     output.position = position;
     output.textureCoordinate = rawPosition / 8192.0;
@@ -80,34 +87,37 @@ struct VertexOutput { @builtin(position) position: vec4<f32>, @location(0) textu
     if (color.a > 0.0) { color = vec4<f32>(color.rgb / color.a, color.a); }
     var rgb = color.rgb;
     rgb = vec3<f32>(
-        dot(rgb, props.values1.yzw),
-        dot(rgb, props.values1.wyz),
-        dot(rgb, props.values1.zwy));
+        dot(rgb, layer.u_values1.yzw),
+        dot(rgb, layer.u_values1.wyz),
+        dot(rgb, layer.u_values1.zwy));
     let average = (color.r + color.g + color.b) / 3.0;
-    rgb += (vec3<f32>(average) - rgb) * props.values0.w;
-    rgb = (rgb - vec3<f32>(0.5)) * props.values1.x + vec3<f32>(0.5);
-    rgb = mix(vec3<f32>(props.values0.y), vec3<f32>(props.values0.z), rgb);
-    color.a *= props.values0.x;
+    rgb += (vec3<f32>(average) - rgb) * layer.u_values0.w;
+    rgb = (rgb - vec3<f32>(0.5)) * layer.u_values1.x + vec3<f32>(0.5);
+    rgb = mix(vec3<f32>(layer.u_values0.y), vec3<f32>(layer.u_values0.z), rgb);
+    color.a *= layer.u_values0.x;
     return vec4<f32>(rgb * color.a, color.a);
 }
 `;
 
 type RasterResources = {image: HTMLImageElement | ImageBitmap; texture: Texture};
+type RasterPipeline = {pipeline: RenderPipeline; shaderLayout: ShaderLayout};
 
-const pipelineCaches = new WeakMap<LumaRendererBackend, globalThis.Map<boolean, RenderPipeline>>();
+const pipelineCaches = new WeakMap<LumaRendererBackend, globalThis.Map<boolean, RasterPipeline>>();
 const samplerCaches = new WeakMap<LumaRendererBackend, globalThis.Map<boolean, Sampler>>();
 const rasterCaches = new WeakMap<Tile, RasterResources>();
 
-function getPipeline(backend: LumaRendererBackend, depthWriteEnabled: boolean): RenderPipeline {
+function getPipeline(backend: LumaRendererBackend, depthWriteEnabled: boolean): RasterPipeline {
     let cache = pipelineCaches.get(backend);
     if (!cache) {
         cache = new globalThis.Map();
         pipelineCaches.set(backend, cache);
     }
-    let pipeline = cache.get(depthWriteEnabled);
-    if (pipeline) return pipeline;
+    const cached = cache.get(depthWriteEnabled);
+    if (cached) return cached;
 
     const device = backend.device;
+    const packing = device.type === 'webgpu' ? 'wgsl-uniform' : 'std140';
+    const shaderLayout = createRasterShaderLayout(packing);
     let vertexShader;
     let fragmentShader;
     if (device.type === 'webgpu') {
@@ -118,13 +128,13 @@ function getPipeline(backend: LumaRendererBackend, depthWriteEnabled: boolean): 
         vertexShader = backend.registerResource(device.createShader({language: 'glsl', stage: 'vertex', source: RASTER_GLSL_VERTEX}));
         fragmentShader = backend.registerResource(device.createShader({language: 'glsl', stage: 'fragment', source: RASTER_GLSL_FRAGMENT}));
     }
-    pipeline = backend.registerResource(device.createRenderPipeline({
+    const pipeline = backend.registerResource(device.createRenderPipeline({
         id: `maplibre-raster-${depthWriteEnabled ? 'depth' : 'blend'}`,
         vs: vertexShader,
         fs: fragmentShader,
         vertexEntryPoint: 'vertexMain',
         fragmentEntryPoint: 'fragmentMain',
-        shaderLayout: RASTER_SHADER_LAYOUT,
+        shaderLayout,
         bufferLayout: [{name: 'buffer0', byteStride: 4, attributes: [{attribute: 'a_pos', format: 'sint16x2', byteOffset: 0}]}],
         topology: 'triangle-list',
         colorAttachmentFormats: [device.preferredColorFormat],
@@ -143,8 +153,9 @@ function getPipeline(backend: LumaRendererBackend, depthWriteEnabled: boolean): 
             blendAlphaDstFactor: 'one-minus-src-alpha'
         }
     }));
-    cache.set(depthWriteEnabled, pipeline);
-    return pipeline;
+    const result = {pipeline, shaderLayout};
+    cache.set(depthWriteEnabled, result);
+    return result;
 }
 
 function getSampler(backend: LumaRendererBackend, nearest: boolean): Sampler {
@@ -220,18 +231,20 @@ export function drawLumaRaster(
 
     const opacity = layer.paint.get('raster-opacity');
     const depthWriteEnabled = opacity === 1;
-    const pipeline = getPipeline(backend, depthWriteEnabled);
+    const {pipeline, shaderLayout} = getPipeline(backend, depthWriteEnabled);
+    const packing = backend.device.type === 'webgpu' ? 'wgsl-uniform' : 'std140';
     const nearest = layer.paint.get('resampling') === 'nearest' || layer.paint.get('raster-resampling') === 'nearest';
     const sampler = getSampler(backend, nearest);
     const spinWeights = getSpinWeights(layer.paint.get('raster-hue-rotate'));
-    const propsData = new Float32Array([
-        opacity,
-        layer.paint.get('raster-brightness-min'),
-        layer.paint.get('raster-brightness-max'),
-        getSaturationFactor(layer.paint.get('raster-saturation')),
-        getContrastFactor(layer.paint.get('raster-contrast')),
-        ...spinWeights
-    ]);
+    const layerData = RASTER_LAYER_UNIFORM_BLOCK.pack({
+        u_values0: [
+            opacity,
+            layer.paint.get('raster-brightness-min'),
+            layer.paint.get('raster-brightness-max'),
+            getSaturationFactor(layer.paint.get('raster-saturation'))
+        ],
+        u_values1: [getContrastFactor(layer.paint.get('raster-contrast')), ...spinWeights]
+    }, packing);
     const minimumTileZoom = coordinates[coordinates.length - 1].overscaledZ;
 
     for (const coordinate of coordinates) {
@@ -245,8 +258,9 @@ export function drawLumaRaster(
             applyTerrainMatrix: false
         });
         const mesh = painter.style.projection.getMeshFromTileID(painter.context, coordinate.canonical, false, true, 'raster');
-        const drawable = backend.writeUniforms(new Float32Array(projectionData.mainMatrix));
-        const props = backend.writeUniforms(propsData);
+        const tileData = RASTER_TILE_UNIFORM_BLOCK.pack({u_matrix: projectionData.mainMatrix}, packing);
+        const tileUniforms = backend.writeUniforms(tileData);
+        const layerUniforms = backend.writeUniforms(layerData);
         const depth = 1 - ((1 + painter.currentLayer) * painter.numSublayers + coordinate.overscaledZ - minimumTileZoom) * painter.depthEpsilon;
         backend.getRenderPass().setParameters({
             viewport: [0, 0, painter.width, painter.height, depthWriteEnabled ? depth : 0, depthWriteEnabled ? depth : 1]
@@ -255,14 +269,14 @@ export function drawLumaRaster(
             const vertexArray = getVertexArray(
                 backend.device,
                 `${pipeline.id}-${segment.vertexOffset}`,
-                RASTER_SHADER_LAYOUT,
+                shaderLayout,
                 [mesh.vertexBuffer],
                 mesh.indexBuffer,
                 segment.vertexOffset
             );
             drawIndexed(pipeline, backend.getRenderPass(), vertexArray, segment, {
-                Drawable: drawable,
-                Props: props,
+                Tile: tileUniforms,
+                Layer: layerUniforms,
                 RasterSampler: sampler,
                 RasterTexture: texture
             });
