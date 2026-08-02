@@ -11,6 +11,7 @@ import type {Color} from '@maplibre/maplibre-gl-style-spec';
 export class WebGLRendererBackend implements RendererBackend {
     readonly type = 'webgl' as const;
     readonly device = null;
+    readonly uploadContext = null;
     readonly lost = null;
 
     supportsTileClipping(): boolean {

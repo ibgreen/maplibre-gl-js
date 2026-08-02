@@ -2,6 +2,7 @@ import type {DrawFunctions} from './draw_functions.ts';
 import type {Painter} from './painter.ts';
 import type {TileManager} from '../tile/tile_manager.ts';
 import type {Color} from '@maplibre/maplibre-gl-style-spec';
+import type {RenderUploadContext} from './upload_context.ts';
 
 const MAP_RENDERER_FACTORY = Symbol.for('maplibre-gl.renderer-factory');
 
@@ -39,6 +40,7 @@ export type RendererBackendFactory = {
 export interface RendererBackend {
     readonly type: 'webgl' | 'luma';
     readonly device: unknown | null;
+    readonly uploadContext: RenderUploadContext | null;
     readonly lost: Promise<Error> | null;
     supportsTileClipping(): boolean;
     supportsRenderToTexture(): boolean;

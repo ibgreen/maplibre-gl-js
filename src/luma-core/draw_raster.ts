@@ -257,7 +257,7 @@ export function drawLumaRaster(
             applyGlobeMatrix: false,
             applyTerrainMatrix: false
         });
-        const mesh = painter.style.projection.getMeshFromTileID(painter.context, coordinate.canonical, false, true, 'raster');
+        const mesh = painter.style.projection.getMeshFromTileID(backend.uploadContext, coordinate.canonical, false, true, 'raster');
         const tileData = RASTER_TILE_UNIFORM_BLOCK.pack({u_matrix: projectionData.mainMatrix}, packing);
         const tileUniforms = backend.writeUniforms(tileData);
         const layerUniforms = backend.writeUniforms(layerData);

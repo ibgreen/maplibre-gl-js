@@ -250,7 +250,7 @@ export function drawLumaBackground(painter: Painter, _tileManager: TileManager, 
 
     for (const tileID of tileIDs) {
         const projectionData = painter.transform.getProjectionData({overscaledTileID: tileID, applyGlobeMatrix: false, applyTerrainMatrix: false});
-        const mesh = painter.style.projection.getMeshFromTileID(painter.context, tileID.canonical, false, true, 'raster');
+        const mesh = painter.style.projection.getMeshFromTileID(backend.uploadContext, tileID.canonical, false, true, 'raster');
         let tileData: Uint8Array;
         let layerData: Uint8Array;
         let textureBindings = {};

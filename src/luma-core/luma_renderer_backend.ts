@@ -5,6 +5,7 @@ import type {Color} from '@maplibre/maplibre-gl-style-spec';
 import type {Painter} from '../render/painter.ts';
 import type {RendererBackend} from '../render/renderer_backend.ts';
 import type {TileManager} from '../tile/tile_manager.ts';
+import {LumaUploadContext} from './luma_upload_context.ts';
 
 type UniformArena = {
     buffer: Buffer;
@@ -26,6 +27,7 @@ export type UniformBinding = Buffer | UniformBufferBinding;
 export class LumaRendererBackend implements RendererBackend {
     readonly type = 'luma' as const;
     readonly device: Device;
+    readonly uploadContext: LumaUploadContext;
     readonly lost: Promise<Error>;
 
     private renderPass: RenderPass | null = null;
@@ -46,6 +48,7 @@ export class LumaRendererBackend implements RendererBackend {
         uniformArenaByteLength: number = 1024 * 1024
     ) {
         this.device = device;
+        this.uploadContext = new LumaUploadContext(device);
         this.compatibilityWebGLContext = compatibilityWebGLContext;
         this.uniformArenaByteLength = uniformArenaByteLength;
         this.lost = device.lost.then(({message}) => new Error(`The luma ${device.type} device was lost: ${message}`));
@@ -72,8 +75,8 @@ export class LumaRendererBackend implements RendererBackend {
     }
 
     /** Uploads supported tile buckets through their existing CPU arrays. */
-    prepareTileManager(tileManager: TileManager, painter: Painter): void {
-        tileManager.prepareLuma(painter.context);
+    prepareTileManager(tileManager: TileManager, _painter: Painter): void {
+        tileManager.prepareLuma(this.uploadContext);
     }
 
     /** Resizes luma's swap-chain drawing buffer. */

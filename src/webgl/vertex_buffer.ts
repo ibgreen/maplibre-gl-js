@@ -6,7 +6,7 @@ import type {
 
 import type {Program} from './program.ts';
 import type {Context} from './context.ts';
-import type {BackendBuffer} from '../render/upload_context.ts';
+import type {BackendBuffer, BackendDevice} from '../render/upload_context.ts';
 
 /**
  * An Enum for AttributeType
@@ -31,7 +31,8 @@ export class VertexBuffer {
     attributes: readonly StructArrayMember[];
     itemSize: number;
     dynamicDraw: boolean;
-    context: Context;
+    context: Context | null;
+    private device: BackendDevice | null;
     buffer: WebGLBuffer | null;
     lumaBuffer: BackendBuffer | null;
     private lumaVertexBytePadding: boolean;
@@ -39,24 +40,32 @@ export class VertexBuffer {
     /**
      * @param dynamicDraw - Whether this buffer will be repeatedly updated.
      */
-    constructor(context: Context, array: StructArray, attributes: readonly StructArrayMember[], dynamicDraw?: boolean) {
+    constructor(
+        context: Context | null,
+        array: StructArray,
+        attributes: readonly StructArrayMember[],
+        dynamicDraw?: boolean,
+        device: BackendDevice | null = context?.device ?? null
+    ) {
         this.length = array.length;
         this.attributes = attributes;
         this.itemSize = array.bytesPerElement;
-        this.dynamicDraw = dynamicDraw;
+        this.dynamicDraw = Boolean(dynamicDraw);
 
         this.context = context;
-        const gl = context.gl;
+        this.device = device;
         this.buffer = null;
         this.lumaBuffer = null;
         this.lumaVertexBytePadding = false;
 
-        if (context.device) {
-            this.lumaBuffer = context.device.createBuffer({
+        if (device) {
+            this.lumaBuffer = device.createBuffer({
                 data: new Uint8Array(array.arrayBuffer),
                 usage: 0x0020 | 0x0008
             });
         } else {
+            if (!context) throw new Error('A WebGL context or backend device is required to create a vertex buffer');
+            const gl = context.gl;
             this.buffer = gl.createBuffer();
             context.bindVertexBuffer.set(this.buffer);
             gl.bufferData(gl.ARRAY_BUFFER, array.arrayBuffer, this.dynamicDraw ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
@@ -68,15 +77,18 @@ export class VertexBuffer {
     }
 
     bind(): void {
-        if (this.buffer) this.context.bindVertexBuffer.set(this.buffer);
+        if (!this.buffer) return;
+        if (!this.context) throw new Error('Cannot bind a WebGL vertex buffer without a WebGL context');
+        this.context.bindVertexBuffer.set(this.buffer);
     }
 
     updateData(array: StructArray): void {
         if (array.length !== this.length) throw new Error(`Length of new data is ${array.length}, which doesn't match current length of ${this.length}`);
-        const gl = this.context.gl;
         if (this.lumaBuffer) {
             this.lumaBuffer.write(this.lumaVertexBytePadding ? this.getPaddedVertexBytes(array) : new Uint8Array(array.arrayBuffer));
         } else {
+            const gl = this.context?.gl;
+            if (!gl) throw new Error('Cannot update a WebGL vertex buffer without a WebGL context');
             this.bind();
             gl.bufferSubData(gl.ARRAY_BUFFER, 0, array.arrayBuffer);
         }
@@ -87,7 +99,7 @@ export class VertexBuffer {
      * vertex stride while keeping its shader-visible value in the first byte.
      */
     setLumaVertexBytePadding(array: StructArray): void {
-        const device = this.context.device;
+        const device = this.device;
         if (!device || !this.lumaBuffer) return;
         this.lumaVertexBytePadding = true;
         this.itemSize = 4;
@@ -141,8 +153,9 @@ export class VertexBuffer {
      * Destroy the GL buffer bound to the given WebGL context
      */
     destroy(): void {
-        const gl = this.context.gl;
         if (this.buffer) {
+            const gl = this.context?.gl;
+            if (!gl) throw new Error('Cannot destroy a WebGL vertex buffer without a WebGL context');
             gl.deleteBuffer(this.buffer);
             this.buffer = null;
         }

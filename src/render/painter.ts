@@ -12,7 +12,7 @@ import {shaders} from '../shaders/shaders.ts';
 import {Program} from '../webgl/program.ts';
 import {programUniforms} from '../webgl/program/program_uniforms.ts';
 import {Context} from '../webgl/context.ts';
-import type {BackendDevice} from './upload_context.ts';
+import type {BackendDevice, RenderUploadContext} from './upload_context.ts';
 import {DepthMode} from '../webgl/depth_mode.ts';
 import {StencilMode} from '../webgl/stencil_mode.ts';
 import {ColorMode} from '../webgl/color_mode.ts';
@@ -93,6 +93,7 @@ export class Painter {
     drawFunctions: DrawFunctions;
     rendererBackend: RendererBackend;
     context: Context;
+    uploadContext: RenderUploadContext;
     transform: IReadonlyTransform;
     renderToTexture: IRenderToTexture;
     _tileTextures: {
@@ -168,6 +169,7 @@ export class Painter {
         this.drawFunctions = drawFunctions;
         this.rendererBackend = rendererBackend;
         this.context = new Context(gl, rendererBackend.device as BackendDevice | null);
+        this.uploadContext = rendererBackend.uploadContext ?? this.context;
         this.transform = transform;
         this.layerOpacityFbo = null;
         this._tileTextures = {};
@@ -204,14 +206,14 @@ export class Painter {
     }
 
     setup(): void {
-        const context = this.context;
+        const uploadContext = this.uploadContext;
 
         const tileExtentArray = new PosArray();
         tileExtentArray.emplaceBack(0, 0);
         tileExtentArray.emplaceBack(EXTENT, 0);
         tileExtentArray.emplaceBack(0, EXTENT);
         tileExtentArray.emplaceBack(EXTENT, EXTENT);
-        this.tileExtentBuffer = context.createVertexBuffer(tileExtentArray, posAttributes.members);
+        this.tileExtentBuffer = uploadContext.createVertexBuffer(tileExtentArray, posAttributes.members);
         this.tileExtentSegments = SegmentVector.simpleSegment(0, 0, 4, 2);
 
         const debugArray = new PosArray();
@@ -219,7 +221,7 @@ export class Painter {
         debugArray.emplaceBack(EXTENT, 0);
         debugArray.emplaceBack(0, EXTENT);
         debugArray.emplaceBack(EXTENT, EXTENT);
-        this.debugBuffer = context.createVertexBuffer(debugArray, posAttributes.members);
+        this.debugBuffer = uploadContext.createVertexBuffer(debugArray, posAttributes.members);
         this.debugSegments = SegmentVector.simpleSegment(0, 0, 4, 5);
 
         const rasterBoundsArray = new RasterBoundsArray();
@@ -227,7 +229,7 @@ export class Painter {
         rasterBoundsArray.emplaceBack(EXTENT, 0, EXTENT, 0);
         rasterBoundsArray.emplaceBack(0, EXTENT, 0, EXTENT);
         rasterBoundsArray.emplaceBack(EXTENT, EXTENT, EXTENT, EXTENT);
-        this.rasterBoundsBuffer = context.createVertexBuffer(rasterBoundsArray, rasterBoundsAttributes.members);
+        this.rasterBoundsBuffer = uploadContext.createVertexBuffer(rasterBoundsArray, rasterBoundsAttributes.members);
         this.rasterBoundsSegments = SegmentVector.simpleSegment(0, 0, 4, 2);
 
         const rasterBoundsArrayPosOnly = new PosArray();
@@ -235,7 +237,7 @@ export class Painter {
         rasterBoundsArrayPosOnly.emplaceBack(EXTENT, 0);
         rasterBoundsArrayPosOnly.emplaceBack(0, EXTENT);
         rasterBoundsArrayPosOnly.emplaceBack(EXTENT, EXTENT);
-        this.rasterBoundsBufferPosOnly = context.createVertexBuffer(rasterBoundsArrayPosOnly, posAttributes.members);
+        this.rasterBoundsBufferPosOnly = uploadContext.createVertexBuffer(rasterBoundsArrayPosOnly, posAttributes.members);
         this.rasterBoundsSegmentsPosOnly = SegmentVector.simpleSegment(0, 0, 4, 5);
 
         const viewportArray = new PosArray();
@@ -243,7 +245,7 @@ export class Painter {
         viewportArray.emplaceBack(1, 0);
         viewportArray.emplaceBack(0, 1);
         viewportArray.emplaceBack(1, 1);
-        this.viewportBuffer = context.createVertexBuffer(viewportArray, posAttributes.members);
+        this.viewportBuffer = uploadContext.createVertexBuffer(viewportArray, posAttributes.members);
         this.viewportSegments = SegmentVector.simpleSegment(0, 0, 4, 2);
 
         const tileLineStripIndices = new LineStripIndexArray();
@@ -252,12 +254,12 @@ export class Painter {
         tileLineStripIndices.emplaceBack(3);
         tileLineStripIndices.emplaceBack(2);
         tileLineStripIndices.emplaceBack(0);
-        this.tileBorderIndexBuffer = context.createIndexBuffer(tileLineStripIndices);
+        this.tileBorderIndexBuffer = uploadContext.createIndexBuffer(tileLineStripIndices);
 
         const quadTriangleIndices = new TriangleIndexArray();
         quadTriangleIndices.emplaceBack(1, 0, 2);
         quadTriangleIndices.emplaceBack(1, 2, 3);
-        this.quadTriangleIndexBuffer = context.createIndexBuffer(quadTriangleIndices);
+        this.quadTriangleIndexBuffer = uploadContext.createIndexBuffer(quadTriangleIndices);
 
         const gl = this.context.gl;
         this.stencilClearMode = new StencilMode({func: gl.ALWAYS, mask: 0}, 0x0, 0xFF, gl.ZERO, gl.ZERO, gl.ZERO);
