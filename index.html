@@ -7,8 +7,8 @@
     <meta name="googlebot" content="noindex, nofollow, noarchive, nosnippet, noimageindex">
     <meta name="referrer" content="no-referrer">
     <title>MapLibre × luma.gl renderer lab</title>
-  <script type="module" crossorigin src="/maplibre-gl-js/assets/index-DkRL1opo.js"></script>
-  <link rel="modulepreload" crossorigin href="/maplibre-gl-js/assets/device-UsPBph3k.js">
+  <script type="module" crossorigin src="/maplibre-gl-js/assets/index-CVJZMwuM.js"></script>
+  <link rel="modulepreload" crossorigin href="/maplibre-gl-js/assets/shader-type-decoder-BBZieYYj.js">
   <link rel="stylesheet" crossorigin href="/maplibre-gl-js/assets/index-9jSyqZgY.css">
 </head>
 <body>
@@ -17,7 +17,7 @@
         <section class="control-panel" aria-label="Map renderer controls">
             <header>
                 <span class="eyebrow">Experimental renderer lab</span>
-                <h1>luma.gl port of MapLibre’s DrawFunctions interface</h1>
+                <h1>MapLibre DrawFunctions → luma.gl/core</h1>
             </header>
             <div class="selectors">
                 <label>
@@ -44,7 +44,7 @@
                 <span id="status-indicator" aria-hidden="true"></span>
                 <span id="status" role="status" aria-live="polite">Initializing…</span>
             </div>
-            <p class="note">Planar background, fill, line, point-symbol, circle, and raster rendering. Line-placed labels are still skipped by the luma backend.</p>
+            <p class="note">Planar background, fill, line, point-symbol, circle, and raster rendering. Line-placed labels are still skipped. Builds on <a href="https://github.com/mwilsnd/maplibre-gl-js/tree/luma">Mark Wilson's earlier luma.gl prototype</a>.</p>
         </section>
     </main>
 </body>
