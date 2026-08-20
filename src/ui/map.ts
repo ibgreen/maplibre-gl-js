@@ -10,6 +10,7 @@ import {Style, type StyleSwapOptions} from '../style/style.ts';
 import {validateStyle, validateAndEmit} from '../style/validate_style.ts';
 import {EvaluationParameters} from '../style/evaluation_parameters.ts';
 import {Painter} from '../render/painter.ts';
+import {getRendererFactory, type MapRenderer} from '../render/renderer_factory.ts';
 import {GPUInitializationError} from '../util/gpu_initialization_error.ts';
 import {Hash} from './hash.ts';
 import {HandlerManager} from './handler_manager.ts';
@@ -81,6 +82,13 @@ export type WebGLContextAttributesWithType = WebGLContextAttributes & {contextTy
  * The {@link Map} options object.
  */
 export type MapOptions = {
+    /**
+     * Selects an experimental renderer created by an optional MapLibre entry point.
+     * Renderer values are opaque so the internal renderer interface can evolve.
+     *
+     * @experimental
+     */
+    renderer?: MapRenderer;
     /**
      * If `true`, the map's position (zoom, center latitude, center longitude, bearing, and pitch) will be synced with the hash fragment of the page's URL.
      * For example, `https://example.com#2.59/39.26/53.07/-24.1/60`.
@@ -490,6 +498,7 @@ const defaultAnisotropicFilterPitch = 20;
 const maxPitchThreshold = 180;
 
 const defaultOptions: Readonly<Partial<MapOptions>> = {
+    renderer: undefined,
     hash: false,
     interactive: true,
     bearingSnap: 7,
@@ -591,6 +600,14 @@ export class Map extends Evented<MapEventType> {
     terrain: Terrain;
     style: Style;
     painter: Painter;
+    /** Experimental renderer retained so its painter can be recreated. */
+    _renderer: MapRenderer | undefined;
+    /** Cancels renderer initialization when it is superseded or the map is removed. */
+    _rendererInitializationAbortController: AbortController | null = null;
+    /** Test-observable completion of asynchronous renderer initialization. */
+    _rendererInitializationPromise: Promise<void> | null = null;
+    /** Last style request received before an asynchronous painter exists. */
+    _pendingStyle: {style: StyleSpecification | string | null; options?: StyleSwapOptions & StyleOptions} | null = null;
     _camera: Camera;
     _handlers: HandlerManager;
     _container: HTMLElement;
@@ -634,7 +651,7 @@ export class Map extends Evented<MapEventType> {
     _validateStyle: boolean;
     _requestManager: RequestManager;
     _locale: Record<string, string>;
-    _removed: boolean;
+    _removed = false;
     _diffStyleRequest: AbortController;
     _clickTolerance: number;
     _overridePixelRatio: number | null | undefined;
@@ -777,6 +794,7 @@ export class Map extends Evented<MapEventType> {
         this._maxTileCacheSize = resolvedOptions.maxTileCacheSize;
         this._maxTileCacheZoomLevels = resolvedOptions.maxTileCacheZoomLevels;
         this._canvasContextAttributes = {...resolvedOptions.canvasContextAttributes};
+        this._renderer = resolvedOptions.renderer;
         this._trackResize = resolvedOptions.trackResize === true;
         this._terrainSkirtLength = resolvedOptions.terrainSkirtLength;
         this._refreshExpiredTiles = resolvedOptions.refreshExpiredTiles === true;
@@ -806,14 +824,14 @@ export class Map extends Evented<MapEventType> {
         }
 
         this._setupContainer();
-        this._setupPainter();
-        if (!this.painter) return;
+        this._setupPainter(this._renderer);
+        if (!this.painter && !this._renderer) return;
 
         this.on('move', () => this._update(false));
         this.on('moveend', () => this._update(false));
         this.on('zoom', () => this._update(true));
         this.on('terrain', () => {
-            this.painter.terrainFacilitator.depthDirty = true;
+            if (this.painter) this.painter.terrainFacilitator.depthDirty = true;
             this._update(true);
         });
         this.once('idle', () => this._idleTriggered = true);
@@ -1600,10 +1618,10 @@ export class Map extends Evented<MapEventType> {
 
         const clampedPixelRatio = this._getClampedPixelRatio(width, height);
         this._resizeCanvas(width, height, clampedPixelRatio);
-        this.painter.resize(width, height, clampedPixelRatio);
+        this.painter?.resize(width, height, clampedPixelRatio);
 
         // check if we've reached GL limits, in that case further clamps pixelRatio
-        if (this.painter.overLimit()) {
+        if (this.painter?.overLimit()) {
             const gl = this.painter.context.gl;
             // store updated _maxCanvasSize value
             this._maxCanvasSize = [gl.drawingBufferWidth, gl.drawingBufferHeight];
@@ -2651,6 +2669,11 @@ export class Map extends Evented<MapEventType> {
      * ```
      */
     setStyle(style: StyleSpecification | string | null, options?: StyleSwapOptions & StyleOptions): this {
+        if (!this.painter && !this._removed) {
+            this._pendingStyle = {style, options};
+            return this;
+        }
+
         options = extend({},
             {
                 localIdeographFontFamily: this._localIdeographFontFamily,
@@ -4044,8 +4067,11 @@ export class Map extends Evented<MapEventType> {
         }
 
         this._canvas = DOM.create('canvas', 'maplibregl-canvas', canvasContainer);
-        this._canvas.addEventListener('webglcontextlost', this._contextLost, false);
-        this._canvas.addEventListener('webglcontextrestored', this._contextRestored, false);
+        // Optional renderers report device loss through their factory result.
+        if (!this._renderer) {
+            this._canvas.addEventListener('webglcontextlost', this._contextLost, false);
+            this._canvas.addEventListener('webglcontextrestored', this._contextRestored, false);
+        }
         this._canvas.setAttribute('tabindex', this._interactive ? '0' : '-1');
         this._canvas.setAttribute('aria-label', this._getUIString('Map.Title'));
         this._canvas.setAttribute('role', 'region');
@@ -4073,7 +4099,11 @@ export class Map extends Evented<MapEventType> {
         this._canvas.style.height = `${height}px`;
     }
 
-    _setupPainter(): void {
+    /**
+     * Creates the built-in painter synchronously or starts an experimental
+     * renderer, applying queued resize and style work after it initializes.
+     */
+    _setupPainter(renderer: MapRenderer | undefined = this._renderer): void {
 
         // Maplibre WebGL context requires alpha, depth and stencil buffers. It also forces premultipliedAlpha: true.
         // We use the values provided in the map constructor for the rest of context attributes
@@ -4085,19 +4115,57 @@ export class Map extends Evented<MapEventType> {
             premultipliedAlpha: true
         };
 
-        let creationEvent: WebGLContextEvent | null = null;
-        this._canvas.addEventListener('webglcontextcreationerror', (event: WebGLContextEvent) => {
-            creationEvent = event;
-        }, {once: true});
+        if (!renderer) {
+            let creationEvent: WebGLContextEvent | null = null;
+            this._canvas.addEventListener('webglcontextcreationerror', (event: WebGLContextEvent) => {
+                creationEvent = event;
+            }, {once: true});
 
-        const gl: WebGL2RenderingContext | null = this._canvas.getContext('webgl2', attributes);
+            const gl: WebGL2RenderingContext | null = this._canvas.getContext('webgl2', attributes);
 
-        if (!gl) {
-            this.fire(new ErrorEvent(new GPUInitializationError(attributes, creationEvent)));
+            if (!gl) {
+                this.fire(new ErrorEvent(new GPUInitializationError(attributes, creationEvent)));
+                return;
+            }
+
+            this.painter = new Painter(gl, this._camera.transform);
             return;
         }
 
-        this.painter = new Painter(gl, this._camera.transform);
+        this._rendererInitializationAbortController?.abort();
+        const abortController = new AbortController();
+        this._rendererInitializationAbortController = abortController;
+        const factory = getRendererFactory(renderer);
+
+        this._rendererInitializationPromise = Promise.resolve()
+            .then(() => factory.initialize({
+                canvas: this._canvas,
+                canvasContextAttributes: attributes,
+                transform: this._camera.transform,
+                signal: abortController.signal
+            }))
+            .then((initialization) => {
+                // Initialization may finish after removal or after a replacement starts.
+                if (abortController.signal.aborted || this._removed) {
+                    initialization.painter.destroy();
+                    return;
+                }
+
+                this.painter = initialization.painter;
+                initialization.lost?.then((error) => {
+                    if (!this._removed && !abortController.signal.aborted) {
+                        this.fire(new ErrorEvent(error));
+                    }
+                });
+                this._resizeInternal();
+                const pendingStyle = this._pendingStyle;
+                this._pendingStyle = null;
+                if (pendingStyle) this.setStyle(pendingStyle.style, pendingStyle.options);
+                this._update(true);
+            })
+            .catch((error) => {
+                if (!abortController.signal.aborted) this.fire(new ErrorEvent(ensureError(error)));
+            });
     }
 
     /**
@@ -4108,7 +4176,7 @@ export class Map extends Evented<MapEventType> {
      */
     migrateProjection(newTransform: ITransform, newCameraHelper: ICameraHelper): void {
         this._camera.migrateProjection(newTransform, newCameraHelper);
-        this.painter.transform = newTransform;
+        if (this.painter) this.painter.transform = newTransform;
         this.fire(new MapProjectionEvent({
             newProjection: this.style.projection.name,
         }));
@@ -4120,7 +4188,7 @@ export class Map extends Evented<MapEventType> {
             this._frameRequest.abort();
             this._frameRequest = null;
         }
-        this.painter.destroy();
+        this.painter?.destroy();
 
         this._lostContextStyle = this._getStyleAndImages();
 
@@ -4386,6 +4454,9 @@ export class Map extends Evented<MapEventType> {
      * methods on the map.
      */
     remove(): void {
+        this._removed = true;
+        this._rendererInitializationAbortController?.abort();
+
         if (this._hash) this._hash.remove();
 
         for (const control of this._controls) control.onRemove(this);
@@ -4397,8 +4468,8 @@ export class Map extends Evented<MapEventType> {
         }
         this._renderTaskQueue.clear();
         this._diffStyleRequest?.abort();
-        this.painter.destroy();
-        this._handlers.destroy();
+        this.painter?.destroy();
+        this._handlers?.destroy();
         this.setStyle(null);
         if (typeof window !== 'undefined') {
             this._ownerWindow.removeEventListener('online', this._onWindowOnline, false);
@@ -4407,7 +4478,7 @@ export class Map extends Evented<MapEventType> {
         ImageRequest.removeThrottleControl(this._imageQueueHandle);
 
         this._resizeObserver?.disconnect();
-        const extension = this.painter.context.gl.getExtension('WEBGL_lose_context');
+        const extension = this.painter?.context.gl.getExtension('WEBGL_lose_context');
         if (extension?.loseContext) extension.loseContext();
         this._canvas.removeEventListener('webglcontextrestored', this._contextRestored, false);
         this._canvas.removeEventListener('webglcontextlost', this._contextLost, false);
@@ -4416,7 +4487,6 @@ export class Map extends Evented<MapEventType> {
         this._container.removeEventListener('scroll', this._onMapScroll, false);
         this._container.classList.remove('maplibregl-map');
 
-        this._removed = true;
         this.fire(new MapLibreEvent('remove'));
     }
 
