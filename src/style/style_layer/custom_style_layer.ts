@@ -1,35 +1,189 @@
-import {StyleLayer} from '../style_layer';
-import type {Map} from '../../ui/map';
-import {mat4} from 'gl-matrix';
-import {LayerSpecification} from '@maplibre/maplibre-gl-style-spec';
+import {StyleLayer} from '../style_layer.ts';
+import {ValidationError} from '@maplibre/maplibre-gl-style-spec';
+import type {Map} from '../../ui/map.ts';
+import type {mat4} from 'gl-matrix';
+import type {LayerSpecification} from '@maplibre/maplibre-gl-style-spec';
+import type {CustomLayerProjectionData, RendererProjectionData} from '../../geo/projection/projection_data.ts';
+
+/**
+ * Type for an object literal that specifies a map tile.
+ */
+export type UnwrappedTileIDLiteral = {
+    /**
+     * An optional wrap values.
+     * Useful in scenarios when multiple world copies are visible, such as a zoomed out map or a map centered around the antimeridian.
+     * Tiles from each world copy should have different wrap values, with wrap increasing for each copy from west to east.
+     */
+    wrap?: number;
+    /**
+     * The tile's XY coordinates and zoom level.
+     */
+    canonical: {
+        x: number;
+        y: number;
+        z: number;
+    };
+};
+
+/**
+ * Parameters object for the {@link CustomRenderMethodInput.getProjectionData} function.
+ * Contains the requested tile ID and more.
+ */
+export type CustomLayerProjectionDataParams = {
+    /**
+     * The coordinates of the current tile.
+     */
+    tileID: UnwrappedTileIDLiteral | null;
+    /**
+     * Set to true if a pixel-aligned matrix should be used, if possible.
+     * This flag is mostly used for raster tiles under mercator projection.
+     */
+    aligned?: boolean;
+    /**
+     * Set to true if the terrain matrix should be applied when pre-rendering tiles into textures for 3D terrain.
+     */
+    applyTerrainMatrix?: boolean;
+    /**
+     * Set to true if the globe matrix should be applied when using globe projection.
+     */
+    applyGlobeMatrix?: boolean;
+};
+
+/**
+* Input arguments exposed by custom render function.
+*/
+export type CustomRenderMethodInput = {
+    /**
+     * This value represents the distance from the camera to the far clipping plane.
+     * It is used in the calculation of the projection matrix to determine which objects are visible.
+     * farZ should be larger than nearZ.
+     */
+    farZ: number;
+    /**
+     * This value represents the distance from the camera to the near clipping plane.
+     * It is used in the calculation of the projection matrix to determine which objects are visible.
+     * nearZ should be smaller than farZ.
+     */
+    nearZ: number;
+    /**
+     * Vertical field of view in radians.
+     */
+    fov: number;
+    /**
+    * Model view projection matrix.
+    * Represents the matrix converting from world space to clip space.
+    * https://learnopengl.com/Getting-started/Coordinate-Systems
+    * **/
+    modelViewProjectionMatrix: mat4;
+    /**
+    * Projection matrix.
+    * Represents the matrix converting from view space to clip space.
+    * https://learnopengl.com/Getting-started/Coordinate-Systems
+    */
+    projectionMatrix: mat4;
+    /**
+     * Data required for picking and compiling a custom shader for the current projection.
+     */
+    shaderData: {
+        /**
+         * Name of the shader variant that should be used.
+         * Depends on current projection.
+         * Whenever the other shader properties change, this string changes as well,
+         * and can be used as a key with which to cache compiled shaders.
+         */
+        variantName: string;
+        /**
+         * The prelude code to add to the vertex shader to access MapLibre's `projectTile` projection function.
+         * Depends on current projection.
+         * @example
+         * ```
+         * const vertexSource = `#version 300 es
+         * ${shaderData.vertexShaderPrelude}
+         * ${shaderData.define}
+         * in vec2 a_pos;
+         * void main() {
+         *     gl_Position = projectTile(a_pos);
+         * }`;
+         * ```
+         */
+        vertexShaderPrelude: string;
+        /**
+         * Defines to add to the shader code.
+         * Depends on current projection.
+         * @example
+         * ```
+         * const vertexSource = `#version 300 es
+         * ${shaderData.vertexShaderPrelude}
+         * ${shaderData.define}
+         * in vec2 a_pos;
+         * void main() {
+         *     gl_Position = projectTile(a_pos);
+         *     #ifdef GLOBE
+         *     // Do globe-specific things
+         *     #endif
+         * }`;
+         * ```
+         */
+        define: string;
+    };
+    /**
+     * Uniforms that should be passed to the vertex shader, if MapLibre's projection code is used.
+     * For more details of this object's internals, see its doc comments in `src/geo/projection/projection_data.ts`.
+     *
+     * These uniforms are set so that `projectTile` in shader accepts a vec2 in range 0..1 in web mercator coordinates.
+     * Use `getProjectionData({overscaledTileID: tileID})` to get uniforms for a given tile and pass vec2 in tile-local range 0..EXTENT instead.
+     *
+     * For projection 3D features, use `projectTileFor3D` in the shader.
+     *
+     * If you just need a projection matrix, use `defaultProjectionData.mainMatrix`.
+     * A projection matrix is sufficient for simple custom layers that only support mercator projection.
+     *
+     * Under mercator projection, when these uniforms are used, the shader's `projectTile` function projects spherical mercator
+     * coordinates to gl clip space coordinates. The spherical mercator coordinate `[0, 0]` represents the
+     * top left corner of the mercator world and `[1, 1]` represents the bottom right corner. When
+     * the `renderingMode` is `"3d"`, the z coordinate is conformal. A box with identical x, y, and z
+     * lengths in mercator units would be rendered as a cube. {@link MercatorCoordinate.fromLngLat}
+     * can be used to project a `LngLat` to a mercator coordinate.
+     *
+     * Under globe projection, when these uniforms are used, the `elevation` parameter
+     * passed to `projectTileFor3D` in the shader is elevation in meters above "sea level",
+     * or more accurately for globe, elevation above the surface of the perfect sphere used to render the planet.
+     */
+    defaultProjectionData: CustomLayerProjectionData;
+
+    /**
+     * Generates a {@link ProjectionData} instance to be used while rendering a given tile.
+     * In custom layers, this function is only needed when rendering tiles in a completely custom way and with shaders that are compatible with both projections.
+     *
+     * @see [Add a custom layer with tiles to a globe](https://maplibre.org/maplibre-gl-js/docs/examples/add-a-custom-layer-with-tiles-to-a-globe)
+     * @param params - Parameters for the projection data generation.
+     */
+    getProjectionData: (params: CustomLayerProjectionDataParams) => RendererProjectionData;
+};
 
 /**
  * @param gl - The map's gl context.
- * @param matrix - The map's camera matrix. It projects spherical mercator
- * coordinates to gl coordinates. The spherical mercator coordinate `[0, 0]` represents the
- * top left corner of the mercator world and `[1, 1]` represents the bottom right corner. When
- * the `renderingMode` is `"3d"`, the z coordinate is conformal. A box with identical x, y, and z
- * lengths in mercator units would be rendered as a cube. {@link MercatorCoordinate.fromLngLat}
- * can be used to project a `LngLat` to a mercator coordinate.
+ * @param options - Argument object with render inputs like camera properties.
  */
-type CustomRenderMethod = (gl: WebGLRenderingContext|WebGL2RenderingContext, matrix: mat4) => void;
+export type CustomRenderMethod = (gl: WebGL2RenderingContext, options: CustomRenderMethodInput) => void;
 
 /**
  * Interface for custom style layers. This is a specification for
  * implementers to model: it is not an exported method or class.
  *
  * Custom layers allow a user to render directly into the map's GL context using the map's camera.
- * These layers can be added between any regular layers using {@link Map#addLayer}.
+ * These layers can be added between any regular layers using {@link Map.addLayer}.
  *
  * Custom layers must have a unique `id` and must have the `type` of `"custom"`.
  * They must implement `render` and may implement `prerender`, `onAdd` and `onRemove`.
- * They can trigger rendering using {@link Map#triggerRepaint}
+ * They can trigger rendering using {@link Map.triggerRepaint}
  * and they should appropriately handle {@link MapContextEvent} with `webglcontextlost` and `webglcontextrestored`.
  *
  * The `renderingMode` property controls whether the layer is treated as a `"2d"` or `"3d"` map layer. Use:
+ *
  * - `"renderingMode": "3d"` to use the depth buffer and share it with other layers
  * - `"renderingMode": "2d"` to add a layer with no depth. If you need to use the depth buffer for a `"2d"` layer you must use an offscreen
- *   framebuffer and {@link CustomLayerInterface#prerender}
+ *   framebuffer and {@link CustomLayerInterface.prerender}
  *
  * @example
  * Custom layer implemented as ES6 class
@@ -41,7 +195,7 @@ type CustomRenderMethod = (gl: WebGLRenderingContext|WebGL2RenderingContext, mat
  *         this.renderingMode = '2d';
  *     }
  *
- *     onAdd(map, gl) {
+ *      onAdd(map: maplibregl.Map, gl: WebGL2RenderingContext) {
  *         const vertexSource = `
  *         uniform mat4 u_matrix;
  *         void main() {
@@ -67,14 +221,20 @@ type CustomRenderMethod = (gl: WebGLRenderingContext|WebGL2RenderingContext, mat
  *         gl.linkProgram(this.program);
  *     }
  *
- *     render(gl, matrix) {
+ *     render({
+ *      gl,
+ *      modelViewProjectionMatrix: matrix
+ *      }: {
+ *      gl: WebGL2RenderingContext;
+ *      modelViewProjectionMatrix: Float32Array;
+ *      }) {
  *         gl.useProgram(this.program);
  *         gl.uniformMatrix4fv(gl.getUniformLocation(this.program, "u_matrix"), false, matrix);
  *         gl.drawArrays(gl.POINTS, 0, 1);
  *     }
  * }
  *
- * map.on('load', function() {
+ * map.on('load', () => {
  *     map.addLayer(new NullIslandLayer());
  * });
  * ```
@@ -116,82 +276,78 @@ export interface CustomLayerInterface {
      */
     prerender?: CustomRenderMethod;
     /**
-     * Optional method called when the layer has been added to the Map with {@link Map#addLayer}. This
+     * Optional method called when the layer has been added to the Map with {@link Map.addLayer}. This
      * gives the layer a chance to initialize gl resources and register event listeners.
      *
      * @param map - The Map this custom layer was just added to.
      * @param gl - The gl context for the map.
      */
-    onAdd?(map: Map, gl: WebGLRenderingContext | WebGL2RenderingContext): void;
+    onAdd?(map: Map, gl: WebGL2RenderingContext): void;
     /**
-     * Optional method called when the layer has been removed from the Map with {@link Map#removeLayer}. This
+     * Optional method called when the layer has been removed from the Map with {@link Map.removeLayer}. This
      * gives the layer a chance to clean up gl resources and event listeners.
      *
      * @param map - The Map this custom layer was just added to.
      * @param gl - The gl context for the map.
      */
-    onRemove?(map: Map, gl: WebGLRenderingContext | WebGL2RenderingContext): void;
+    onRemove?(map: Map, gl: WebGL2RenderingContext): void;
 }
 
-export function validateCustomStyleLayer(layerObject: CustomLayerInterface) {
-    const errors = [];
+export function validateCustomStyleLayer(layerObject: CustomLayerInterface): ValidationError[] {
+    const errors: ValidationError[] = [];
     const id = layerObject.id;
 
     if (id === undefined) {
-        errors.push({
-            message: `layers.${id}: missing required property "id"`
-        });
+        errors.push(new ValidationError(`layers.${id}`, null, 'missing required property "id"'));
     }
 
     if (layerObject.render === undefined) {
-        errors.push({
-            message: `layers.${id}: missing required method "render"`
-        });
+        errors.push(new ValidationError(`layers.${id}`, null, 'missing required method "render"'));
     }
 
     if (layerObject.renderingMode &&
         layerObject.renderingMode !== '2d' &&
         layerObject.renderingMode !== '3d') {
-        errors.push({
-            message: `layers.${id}: property "renderingMode" must be either "2d" or "3d"`
-        });
+        errors.push(new ValidationError(`layers.${id}`, null, 'property "renderingMode" must be either "2d" or "3d"'));
     }
 
     return errors;
 }
 
+export const isCustomStyleLayer = (layer: StyleLayer): layer is CustomStyleLayer => layer.type === 'custom';
+
 export class CustomStyleLayer extends StyleLayer {
 
     implementation: CustomLayerInterface;
 
-    constructor(implementation: CustomLayerInterface) {
-        super(implementation, {});
+    constructor(implementation: CustomLayerInterface, globalState: Record<string, any>) {
+        super(implementation, {}, globalState);
         this.implementation = implementation;
     }
 
-    is3D() {
+    is3D(): boolean {
         return this.implementation.renderingMode === '3d';
     }
 
-    hasOffscreenPass() {
+    hasOffscreenPass(): boolean {
         return this.implementation.prerender !== undefined;
     }
 
-    recalculate() {}
-    updateTransitions() {}
-    hasTransition() { return false; }
+    recalculate(): void {}
+    updateTransitions(): void {}
+    hasTransition(): boolean { return false; }
 
     serialize(): LayerSpecification {
         throw new Error('Custom layers cannot be serialized');
     }
 
-    onAdd = (map: Map) => {
+    onAdd: (map: Map) => void = (map: Map) => {
         if (this.implementation.onAdd) {
             this.implementation.onAdd(map, map.painter.context.gl);
         }
     };
 
-    onRemove = (map: Map) => {
+    onRemove: (map: Map) => void = (map: Map) => {
         if (this.implementation.onRemove) {
             this.implementation.onRemove(map, map.painter.context.gl);
         }

@@ -1,16 +1,17 @@
-import {SymbolStyleLayer} from '../style/style_layer/symbol_style_layer';
-import {FormatSectionOverride} from '../style/format_section_override';
-import properties, {SymbolPaintPropsPossiblyEvaluated} from '../style/style_layer/symbol_style_layer_properties.g';
-import {ZoomHistory} from '../style/zoom_history';
-import {EvaluationParameters} from '../style/evaluation_parameters';
+import {describe, test, expect} from 'vitest';
+import {SymbolStyleLayer} from '../style/style_layer/symbol_style_layer.ts';
+import {FormatSectionOverride} from '../style/format_section_override.ts';
+import properties, {type SymbolPaintPropsPossiblyEvaluated} from '../style/style_layer/symbol_style_layer_properties.g.ts';
+import {type ZoomHistory} from '../style/zoom_history.ts';
+import {type EvaluationParameters} from '../style/evaluation_parameters.ts';
 
 function createSymbolLayer(layerProperties) {
-    const layer = new SymbolStyleLayer(layerProperties);
+    const layer = new SymbolStyleLayer(layerProperties, {});
     layer.recalculate({zoom: 0, zoomHistory: {} as ZoomHistory} as EvaluationParameters, []);
     return layer;
 }
 
-function isOverriden(paintProperty) {
+function isOverridden(paintProperty) {
     if (paintProperty.value.kind === 'source' || paintProperty.value.kind === 'composite') {
         return paintProperty.value._styleExpression.expression instanceof FormatSectionOverride;
     }
@@ -22,16 +23,16 @@ describe('setPaintOverrides', () => {
         const layer = createSymbolLayer({});
         layer._setPaintOverrides();
         for (const overridable of properties.paint.overridableProperties) {
-            expect(isOverriden(layer.paint.get(overridable as keyof SymbolPaintPropsPossiblyEvaluated))).toBe(false);
+            expect(isOverridden(layer.paint.get(overridable as keyof SymbolPaintPropsPossiblyEvaluated))).toBe(false);
         }
 
     });
 
-    test('setPaintOverrides, format expression, overriden text-color', () => {
+    test('setPaintOverrides, format expression, overridden text-color', () => {
         const props = {layout: {'text-field': ['format', 'text', {'text-color': 'yellow'}]}};
         const layer = createSymbolLayer(props);
         layer._setPaintOverrides();
-        expect(isOverriden(layer.paint.get('text-color'))).toBe(true);
+        expect(isOverridden(layer.paint.get('text-color'))).toBe(true);
 
     });
 
@@ -39,7 +40,7 @@ describe('setPaintOverrides', () => {
         const props = {layout: {'text-field': ['format', 'text', {}]}};
         const layer = createSymbolLayer(props);
         layer._setPaintOverrides();
-        expect(isOverriden(layer.paint.get('text-color'))).toBe(false);
+        expect(isOverridden(layer.paint.get('text-color'))).toBe(false);
 
     });
 
@@ -52,7 +53,7 @@ describe('hasPaintOverrides', () => {
 
     });
 
-    test('constant, Formatted type, overriden text-color', () => {
+    test('constant, Formatted type, overridden text-color', () => {
         const props = {layout: {'text-field': ['format', 'text', {'text-color': 'red'}]}};
         const layer = createSymbolLayer(props);
         expect(SymbolStyleLayer.hasPaintOverride(layer.layout, 'text-color')).toBe(true);
@@ -66,7 +67,7 @@ describe('hasPaintOverrides', () => {
 
     });
 
-    test('format expression, overriden text-color', () => {
+    test('format expression, overridden text-color', () => {
         const props = {layout: {'text-field': ['format', ['get', 'name'], {'text-color': 'red'}]}};
         const layer = createSymbolLayer(props);
         expect(SymbolStyleLayer.hasPaintOverride(layer.layout, 'text-color')).toBe(true);
@@ -80,7 +81,7 @@ describe('hasPaintOverrides', () => {
 
     });
 
-    test('nested expression, overriden text-color', () => {
+    test('nested expression, overridden text-color', () => {
         const matchExpr = ['match', ['get', 'case'],
             'one', ['format', 'color', {'text-color': 'blue'}],
             'default'];

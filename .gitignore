@@ -2,10 +2,13 @@
 /types/
 /dist/
 /dist_type/
-/test/bench/results/
+/docs/assets/examples/*.webp
 /docs/API
 /docs/examples
 /docs/example
+/docs/plugins.md
+/site/
+.cache/
 *.es.js
 *.js.map
 node_modules
@@ -13,8 +16,7 @@ node_modules
 coverage
 .DS_Store
 .nyc_output
-*_generated.js
-*_generated.js.map
+bench-baseline.json
 test/integration/**/results*.html
 test/integration/**/actual.png
 test/integration/**/actual.json

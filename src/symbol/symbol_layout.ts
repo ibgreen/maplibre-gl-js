@@ -1,38 +1,39 @@
-import {Anchor} from './anchor';
+import {Anchor} from './anchor.ts';
 
-import {getAnchors, getCenterAnchor} from './get_anchors';
-import {clipLine} from './clip_line';
-import {shapeText, shapeIcon, WritingMode, fitIconToText} from './shaping';
-import {getGlyphQuads, getIconQuads} from './quads';
-import {CollisionFeature} from './collision_feature';
-import {warnOnce} from '../util/util';
+import {getAnchors, getCenterAnchor} from './get_anchors.ts';
+import {clipLine} from './clip_line.ts';
+import {shapeText, shapeIcon, WritingMode, fitIconToText} from './shaping.ts';
+import {getGlyphQuads, getIconQuads} from './quads.ts';
+import {CollisionFeature} from './collision_feature.ts';
+import {warnOnce} from '../util/util.ts';
 import {
     allowsVerticalWritingMode,
     allowsLetterSpacing
-} from '../util/script_detection';
-import {findPoleOfInaccessibility} from '../util/find_pole_of_inaccessibility';
-import {classifyRings} from '../util/classify_rings';
-import {EXTENT} from '../data/extent';
-import {SymbolBucket} from '../data/bucket/symbol_bucket';
-import {EvaluationParameters} from '../style/evaluation_parameters';
-import {SIZE_PACK_FACTOR, MAX_PACKED_SIZE, MAX_GLYPH_ICON_SIZE} from './symbol_size';
-import ONE_EM from './one_em';
-import type {CanonicalTileID} from '../source/tile_id';
-import type {Shaping, PositionedIcon, TextJustify} from './shaping';
-import type {CollisionBoxArray, TextAnchorOffsetArray} from '../data/array_types.g';
-import type {SymbolFeature} from '../data/bucket/symbol_bucket';
-import type {StyleImage} from '../style/style_image';
-import type {StyleGlyph} from '../style/style_glyph';
-import type {SymbolStyleLayer} from '../style/style_layer/symbol_style_layer';
-import type {ImagePosition} from '../render/image_atlas';
-import type {GlyphPosition} from '../render/glyph_atlas';
-import type {PossiblyEvaluatedPropertyValue} from '../style/properties';
+} from '../util/script_detection.ts';
+import {findPoleOfInaccessibility} from '../util/find_pole_of_inaccessibility.ts';
+import {EXTENT} from '../data/extent.ts';
+import {SymbolBucket} from '../data/bucket/symbol_bucket.ts';
+import {EvaluationParameters} from '../style/evaluation_parameters.ts';
+import {SIZE_PACK_FACTOR, MAX_PACKED_SIZE, MAX_GLYPH_ICON_SIZE} from './symbol_size.ts';
+import ONE_EM from './one_em.ts';
+import type {CanonicalTileID} from '../tile/tile_id.ts';
+import type {Shaping, PositionedIcon, TextJustify} from './shaping.ts';
+import type {CollisionBoxArray, TextAnchorOffsetArray} from '../data/array_types.g.ts';
+import type {SymbolFeature} from '../data/bucket/symbol_bucket.ts';
+import type {StyleImage} from '../style/style_image.ts';
+import type {StyleGlyph} from '../style/style_glyph.ts';
+import type {SymbolStyleLayer} from '../style/style_layer/symbol_style_layer.ts';
+import type {ImagePosition} from '../render/image_atlas.ts';
+import type {GlyphPosition} from '../render/glyph_atlas.ts';
+import type {PossiblyEvaluatedPropertyValue} from '../style/properties.ts';
 
-import Point from '@mapbox/point-geometry';
+import type Point from '@mapbox/point-geometry';
 import murmur3 from 'murmurhash-js';
-import {getIconPadding, SymbolPadding} from '../style/style_layer/symbol_style_layer';
-import {VariableAnchorOffsetCollection} from '@maplibre/maplibre-gl-style-spec';
-import {getTextVariableAnchorOffset, evaluateVariableOffset, INVALID_TEXT_OFFSET, TextAnchor, TextAnchorEnum} from '../style/style_layer/variable_text_anchor';
+import {getIconPadding, type SymbolPadding} from '../style/style_layer/symbol_style_layer.ts';
+import {type VariableAnchorOffsetCollection, classifyRings} from '@maplibre/maplibre-gl-style-spec';
+import {getTextVariableAnchorOffset, evaluateVariableOffset, INVALID_TEXT_OFFSET, type TextAnchor, TextAnchorEnum} from '../style/style_layer/variable_text_anchor.ts';
+import {subdivideVertexLine} from '../render/subdivision.ts';
+import type {SubdivisionGranularitySetting} from '../render/subdivision_granularity_settings.ts';
 
 // The symbol layout process needs `text-size` evaluated at up to five different zoom levels, and
 // `icon-size` at up to three:
@@ -77,7 +78,8 @@ export function performSymbolLayout(args: {
     imagePositions: {[_: string]: ImagePosition};
     showCollisionBoxes: boolean;
     canonical: CanonicalTileID;
-}) {
+    subdivisionGranularity: SubdivisionGranularitySetting;
+}): void {
     args.bucket.createArrays();
 
     const tileSize = 512 * args.bucket.overscaling;
@@ -159,7 +161,7 @@ export function performSymbolLayout(args: {
             const symbolPlacement = layout.get('symbol-placement');
             const maxWidth = symbolPlacement === 'point' ?
                 layout.get('text-max-width').evaluate(feature, {}, args.canonical) * ONE_EM :
-                0;
+                Infinity;
 
             const addVerticalShapingForPointLabelIfNeeded = () => {
                 if (args.bucket.allowVerticalPlacement && allowsVerticalWritingMode(unformattedText)) {
@@ -167,7 +169,7 @@ export function performSymbolLayout(args: {
                     // writing mode, thus, default left justification is used. If Latin
                     // scripts would need to be supported, this should take into account other justifications.
                     shapedTextOrientations.vertical = shapeText(text, args.glyphMap, args.glyphPositions, args.imagePositions, fontstack, maxWidth, lineHeight, textAnchor,
-                        'left', spacingIfAllowed, textOffset, WritingMode.vertical, true, symbolPlacement, layoutTextSize, layoutTextSizeThisZoom);
+                        'left', spacingIfAllowed, textOffset, WritingMode.vertical, true, layoutTextSize, layoutTextSizeThisZoom);
                 }
             };
 
@@ -194,7 +196,7 @@ export function performSymbolLayout(args: {
                         // If using text-variable-anchor for the layer, we use a center anchor for all shapings and apply
                         // the offsets for the anchor in the placement step.
                         const shaping = shapeText(text, args.glyphMap, args.glyphPositions, args.imagePositions, fontstack, maxWidth, lineHeight, 'center',
-                            justification, spacingIfAllowed, textOffset, WritingMode.horizontal, false, symbolPlacement, layoutTextSize, layoutTextSizeThisZoom);
+                            justification, spacingIfAllowed, textOffset, WritingMode.horizontal, false, layoutTextSize, layoutTextSizeThisZoom);
                         if (shaping) {
                             shapedTextOrientations.horizontal[justification] = shaping;
                             singleLine = shaping.positionedLines.length === 1;
@@ -210,7 +212,7 @@ export function performSymbolLayout(args: {
 
                 // Horizontal point or line label.
                 const shaping = shapeText(text, args.glyphMap, args.glyphPositions, args.imagePositions, fontstack, maxWidth, lineHeight, textAnchor, textJustify, spacingIfAllowed,
-                    textOffset, WritingMode.horizontal, false, symbolPlacement, layoutTextSize, layoutTextSizeThisZoom);
+                    textOffset, WritingMode.horizontal, false, layoutTextSize, layoutTextSizeThisZoom);
                 if (shaping) shapedTextOrientations.horizontal[textJustify] = shaping;
 
                 // Vertical point label (if allowVerticalPlacement is enabled).
@@ -219,14 +221,14 @@ export function performSymbolLayout(args: {
                 // Verticalized line label.
                 if (allowsVerticalWritingMode(unformattedText) && textAlongLine && keepUpright) {
                     shapedTextOrientations.vertical = shapeText(text, args.glyphMap, args.glyphPositions, args.imagePositions, fontstack, maxWidth, lineHeight, textAnchor, textJustify,
-                        spacingIfAllowed, textOffset, WritingMode.vertical, false, symbolPlacement, layoutTextSize, layoutTextSizeThisZoom);
+                        spacingIfAllowed, textOffset, WritingMode.vertical, false, layoutTextSize, layoutTextSizeThisZoom);
                 }
             }
         }
 
         let shapedIcon;
         let isSDFIcon = false;
-        if (feature.icon && feature.icon.name) {
+        if (feature.icon?.name) {
             const image = args.imageMap[feature.icon.name];
             if (image) {
                 shapedIcon = shapeIcon(
@@ -249,9 +251,9 @@ export function performSymbolLayout(args: {
         }
 
         const shapedText = getDefaultHorizontalShaping(shapedTextOrientations.horizontal) || shapedTextOrientations.vertical;
-        args.bucket.iconsInText = shapedText ? shapedText.iconsInText : false;
+        args.bucket.iconsInText ||= shapedText ? shapedText.iconsInText : false;
         if (shapedText || shapedIcon) {
-            addFeature(args.bucket, feature, shapedTextOrientations, shapedIcon, args.imageMap, sizes, layoutTextSize, layoutIconSize, textOffset, isSDFIcon, args.canonical);
+            addFeature(args.bucket, feature, shapedTextOrientations, shapedIcon, args.imageMap, sizes, layoutTextSize, layoutIconSize, textOffset, isSDFIcon, args.canonical, args.subdivisionGranularity);
         }
     }
 
@@ -278,7 +280,7 @@ export function getAnchorJustification(anchor: TextAnchor): TextJustify {
 /**
  * Given a feature and its shaped text and icon data, add a 'symbol
  * instance' for each _possible_ placement of the symbol feature.
- * (At render timePlaceSymbols#place() selects which of these instances to
+ * (At render it selects which of these instances to
  * show or hide based on collisions with symbols in other layers.)
  */
 function addFeature(bucket: SymbolBucket,
@@ -290,7 +292,9 @@ function addFeature(bucket: SymbolBucket,
     layoutTextSize: number,
     layoutIconSize: number,
     textOffset: [number, number],
-    isSDFIcon: boolean, canonical: CanonicalTileID) {
+    isSDFIcon: boolean,
+    canonical: CanonicalTileID,
+    subdivisionGranularity: SubdivisionGranularitySetting) {
     // To reduce the number of labels that jump around when zooming we need
     // to use a text-size value that is the same for all zoom levels.
     // bucket calculates text-size at a high zoom level so that all tiles can
@@ -317,7 +321,7 @@ function addFeature(bucket: SymbolBucket,
         textRepeatDistance = symbolMinDistance / 2;
 
     const iconTextFit = layout.get('icon-text-fit');
-    let verticallyShapedIcon;
+    let verticallyShapedIcon: PositionedIcon | undefined;
     // Adjust shaped icon size when icon-text-fit is used.
     if (shapedIcon && iconTextFit !== 'none') {
         if (bucket.allowVerticalPlacement && shapedTextOrientations.vertical) {
@@ -330,6 +334,8 @@ function addFeature(bucket: SymbolBucket,
         }
     }
 
+    const granularity = (canonical) ? subdivisionGranularity.line.getGranularityForZoomLevel(canonical.z) : 1;
+
     const addSymbolAtAnchor = (line, anchor) => {
         if (anchor.x < 0 || anchor.x >= EXTENT || anchor.y < 0 || anchor.y >= EXTENT) {
             // Symbol layers are drawn across tile boundaries, We filter out symbols
@@ -337,7 +343,6 @@ function addFeature(bucket: SymbolBucket,
             // to prevent double-drawing symbols.
             return;
         }
-
         addSymbol(bucket, anchor, line, shapedTextOrientations, shapedIcon, imageMap, verticallyShapedIcon, bucket.layers[0],
             bucket.collisionBoxArray, feature.index, feature.sourceLayerIndex, bucket.index,
             textBoxScale, [textPadding, textPadding, textPadding, textPadding], textAlongLine, textOffset,
@@ -347,8 +352,9 @@ function addFeature(bucket: SymbolBucket,
 
     if (symbolPlacement === 'line') {
         for (const line of clipLine(feature.geometry, 0, 0, EXTENT, EXTENT)) {
+            const subdividedLine = subdivideVertexLine(line, granularity);
             const anchors = getAnchors(
-                line,
+                subdividedLine,
                 symbolMinDistance,
                 textMaxAngle,
                 shapedTextOrientations.vertical || defaultHorizontalShaping,
@@ -361,7 +367,7 @@ function addFeature(bucket: SymbolBucket,
             for (const anchor of anchors) {
                 const shapedText = defaultHorizontalShaping;
                 if (!shapedText || !anchorIsTooClose(bucket, shapedText.text, textRepeatDistance, anchor)) {
-                    addSymbolAtAnchor(line, anchor);
+                    addSymbolAtAnchor(subdividedLine, anchor);
                 }
             }
         }
@@ -370,15 +376,16 @@ function addFeature(bucket: SymbolBucket,
         // "lines" with only one point are ignored as in clipLines
         for (const line of feature.geometry) {
             if (line.length > 1) {
+                const subdividedLine = subdivideVertexLine(line, granularity);
                 const anchor = getCenterAnchor(
-                    line,
+                    subdividedLine,
                     textMaxAngle,
                     shapedTextOrientations.vertical || defaultHorizontalShaping,
                     shapedIcon,
                     glyphSize,
                     textMaxBoxScale);
                 if (anchor) {
-                    addSymbolAtAnchor(line, anchor);
+                    addSymbolAtAnchor(subdividedLine, anchor);
                 }
             }
         }
@@ -386,12 +393,14 @@ function addFeature(bucket: SymbolBucket,
         for (const polygon of classifyRings(feature.geometry, 0)) {
             // 16 here represents 2 pixels
             const poi = findPoleOfInaccessibility(polygon, 16);
-            addSymbolAtAnchor(polygon[0], new Anchor(poi.x, poi.y, 0));
+            const subdividedLine = subdivideVertexLine(polygon[0], granularity, true);
+            addSymbolAtAnchor(subdividedLine, new Anchor(poi.x, poi.y, 0));
         }
     } else if (feature.type === 'LineString') {
         // https://github.com/mapbox/mapbox-gl-js/issues/3808
         for (const line of feature.geometry) {
-            addSymbolAtAnchor(line, new Anchor(line[0].x, line[0].y, 0));
+            const subdividedLine = subdivideVertexLine(line, granularity);
+            addSymbolAtAnchor(subdividedLine, new Anchor(subdividedLine[0].x, subdividedLine[0].y, 0));
         }
     } else if (feature.type === 'Point') {
         for (const points of feature.geometry) {
@@ -498,11 +507,11 @@ function getDefaultHorizontalShaping(
  */
 function addSymbol(bucket: SymbolBucket,
     anchor: Anchor,
-    line: Array<Point>,
+    line: Point[],
     shapedTextOrientations: ShapedTextOrientations,
-    shapedIcon: PositionedIcon | void,
+    shapedIcon: PositionedIcon | undefined,
     imageMap: {[_: string]: StyleImage},
-    verticallyShapedIcon: PositionedIcon | void,
+    verticallyShapedIcon: PositionedIcon | undefined,
     layer: SymbolStyleLayer,
     collisionBoxArray: CollisionBoxArray,
     featureIndex: number,
@@ -521,6 +530,7 @@ function addSymbol(bucket: SymbolBucket,
     isSDFIcon: boolean,
     canonical: CanonicalTileID,
     layoutTextSize: number) {
+
     const lineArray = bucket.addToLineVertexArray(anchor, line);
 
     let textCollisionFeature, iconCollisionFeature, verticalTextCollisionFeature, verticalIconCollisionFeature;
@@ -589,7 +599,7 @@ function addSymbol(bucket: SymbolBucket,
             anchor,
             lineArray.lineStartIndex,
             lineArray.lineLength,
-            // The icon itself does not have an associated symbol since the text isnt placed yet
+            // The icon itself does not have an associated symbol since the text isn't placed yet
             -1, canonical);
 
         placedIconSymbolIndex = bucket.icon.placedSymbolArray.length - 1;
@@ -608,7 +618,7 @@ function addSymbol(bucket: SymbolBucket,
                 anchor,
                 lineArray.lineStartIndex,
                 lineArray.lineLength,
-                // The icon itself does not have an associated symbol since the text isnt placed yet
+                // The icon itself does not have an associated symbol since the text isn't placed yet
                 -1, canonical);
 
             verticalPlacedIconSymbolIndex = bucket.icon.placedSymbolArray.length - 1;
@@ -663,7 +673,7 @@ function addSymbol(bucket: SymbolBucket,
     let collisionCircleDiameter = -1;
 
     const getCollisionCircleHeight = (feature: CollisionFeature, prevHeight: number): number => {
-        if (feature && feature.circleDiameter)
+        if (feature?.circleDiameter)
             return Math.max(feature.circleDiameter, prevHeight);
         return prevHeight;
     };

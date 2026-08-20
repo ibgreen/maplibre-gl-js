@@ -1,19 +1,20 @@
-import {LngLat} from './lng_lat';
-import type {LngLatLike} from './lng_lat';
+import {LngLat} from './lng_lat.ts';
+import type {LngLatLike} from './lng_lat.ts';
+import {wrap} from '../util/util.ts';
 
 /**
- * A {@link LngLatBounds} object, an array of {@link LngLatLike} objects in [sw, ne] order,
- * or an array of numbers in [west, south, east, north] order.
+ * A {@link LngLatBounds} object, an array of {@link LngLatLike} objects in `[sw, ne]` order,
+ * or an array of numbers in `[west, south, east, north]` order.
  *
  * @group Geography and Geometry
  *
  * @example
  * ```ts
- * let v1 = new maplibregl.LngLatBounds(
- *   new maplibregl.LngLat(-73.9876, 40.7661),
- *   new maplibregl.LngLat(-73.9397, 40.8002)
+ * let v1 = new LngLatBounds(
+ *   new LngLat(-73.9876, 40.7661),
+ *   new LngLat(-73.9397, 40.8002)
  * );
- * let v2 = new maplibregl.LngLatBounds([-73.9876, 40.7661], [-73.9397, 40.8002])
+ * let v2 = new LngLatBounds([-73.9876, 40.7661], [-73.9397, 40.8002])
  * let v3 = [[-73.9876, 40.7661], [-73.9397, 40.8002]];
  * ```
  */
@@ -25,7 +26,7 @@ export type LngLatBoundsLike = LngLatBounds | [LngLatLike, LngLatLike] | [number
  *
  * If no arguments are provided to the constructor, a `null` bounding box is created.
  *
- * Note that any Mapbox GL method that accepts a `LngLatBounds` object as an argument or option
+ * Note that any MapLibre GL method that accepts a `LngLatBounds` object as an argument or option
  * can also accept an `Array` of two {@link LngLatLike} constructs and will perform an implicit conversion.
  * This flexible type is documented as {@link LngLatBoundsLike}.
  *
@@ -33,10 +34,11 @@ export type LngLatBoundsLike = LngLatBounds | [LngLatLike, LngLatLike] | [number
  *
  * @example
  * ```ts
- * let sw = new maplibregl.LngLat(-73.9876, 40.7661);
- * let ne = new maplibregl.LngLat(-73.9397, 40.8002);
- * let llb = new maplibregl.LngLatBounds(sw, ne);
+ * let sw = new LngLat(-73.9876, 40.7661);
+ * let ne = new LngLat(-73.9397, 40.8002);
+ * let llb = new LngLatBounds(sw, ne);
  * ```
+ * @see [Fit to the bounds of a LineString](https://maplibre.org/maplibre-gl-js/docs/examples/fit-to-the-bounds-of-a-linestring/)
  */
 export class LngLatBounds {
     _ne: LngLat;
@@ -45,21 +47,21 @@ export class LngLatBounds {
     /**
      * @param sw - The southwest corner of the bounding box.
      * OR array of 4 numbers in the order of  west, south, east, north
-     * OR array of 2 LngLatLike: [sw,ne]
+     * OR array of 2 LngLatLike: `[sw, ne]`
      * @param ne - The northeast corner of the bounding box.
      * @example
      * ```ts
-     * let sw = new maplibregl.LngLat(-73.9876, 40.7661);
-     * let ne = new maplibregl.LngLat(-73.9397, 40.8002);
-     * let llb = new maplibregl.LngLatBounds(sw, ne);
+     * let sw = new LngLat(-73.9876, 40.7661);
+     * let ne = new LngLat(-73.9397, 40.8002);
+     * let llb = new LngLatBounds(sw, ne);
      * ```
      * OR
      * ```ts
-     * let llb = new maplibregl.LngLatBounds([-73.9876, 40.7661, -73.9397, 40.8002]);
+     * let llb = new LngLatBounds([-73.9876, 40.7661, -73.9397, 40.8002]);
      * ```
      * OR
      * ```ts
-     * let llb = new maplibregl.LngLatBounds([sw, ne]);
+     * let llb = new LngLatBounds([sw, ne]);
      * ```
      */
     constructor(sw?: LngLatLike | [number, number, number, number] | [LngLatLike, LngLatLike], ne?: LngLatLike) {
@@ -81,7 +83,6 @@ export class LngLatBounds {
      * Set the northeast corner of the bounding box
      *
      * @param ne - a {@link LngLatLike} object describing the northeast corner of the bounding box.
-     * @returns `this`
      */
     setNorthEast(ne: LngLatLike): this {
         this._ne = ne instanceof LngLat ? new LngLat(ne.lng, ne.lat) : LngLat.convert(ne);
@@ -92,7 +93,6 @@ export class LngLatBounds {
      * Set the southwest corner of the bounding box
      *
      * @param sw - a {@link LngLatLike} object describing the southwest corner of the bounding box.
-     * @returns `this`
      */
     setSouthWest(sw: LngLatLike): this {
         this._sw = sw instanceof LngLat ? new LngLat(sw.lng, sw.lat) : LngLat.convert(sw);
@@ -103,7 +103,6 @@ export class LngLatBounds {
      * Extend the bounds to include a given LngLatLike or LngLatBoundsLike.
      *
      * @param obj - object to extend to
-     * @returns `this`
      */
     extend(obj: LngLatLike | LngLatBoundsLike): this {
         const sw = this._sw,
@@ -157,7 +156,7 @@ export class LngLatBounds {
      * @returns The bounding box's center.
      * @example
      * ```ts
-     * let llb = new maplibregl.LngLatBounds([-73.9876, 40.7661], [-73.9397, 40.8002]);
+     * let llb = new LngLatBounds([-73.9876, 40.7661], [-73.9397, 40.8002]);
      * llb.getCenter(); // = LngLat {lng: -73.96365, lat: 40.78315}
      * ```
      */
@@ -228,11 +227,11 @@ export class LngLatBounds {
      * southwest and northeast coordinates of the bounding represented as arrays of numbers.
      * @example
      * ```ts
-     * let llb = new maplibregl.LngLatBounds([-73.9876, 40.7661], [-73.9397, 40.8002]);
+     * let llb = new LngLatBounds([-73.9876, 40.7661], [-73.9397, 40.8002]);
      * llb.toArray(); // = [[-73.9876, 40.7661], [-73.9397, 40.8002]]
      * ```
      */
-    toArray() {
+    toArray(): [[number, number], [number, number]] {
         return [this._sw.toArray(), this._ne.toArray()];
     }
 
@@ -243,7 +242,7 @@ export class LngLatBounds {
      * `'LngLatBounds(LngLat(lng, lat), LngLat(lng, lat))'`.
      * @example
      * ```ts
-     * let llb = new maplibregl.LngLatBounds([-73.9876, 40.7661], [-73.9397, 40.8002]);
+     * let llb = new LngLatBounds([-73.9876, 40.7661], [-73.9397, 40.8002]);
      * llb.toString(); // = "LngLatBounds(LngLat(-73.9876, 40.7661), LngLat(-73.9397, 40.8002))"
      * ```
      */
@@ -256,7 +255,7 @@ export class LngLatBounds {
      *
      * @returns True if bounds have been defined, otherwise false.
      */
-    isEmpty() {
+    isEmpty(): boolean {
         return !(this._sw && this._ne);
     }
 
@@ -267,17 +266,17 @@ export class LngLatBounds {
      * @returns `true` if the point is within the bounding box.
      * @example
      * ```ts
-     * let llb = new maplibregl.LngLatBounds(
-     *   new maplibregl.LngLat(-73.9876, 40.7661),
-     *   new maplibregl.LngLat(-73.9397, 40.8002)
+     * let llb = new LngLatBounds(
+     *   new LngLat(-73.9876, 40.7661),
+     *   new LngLat(-73.9397, 40.8002)
      * );
      *
-     * let ll = new maplibregl.LngLat(-73.9567, 40.7789);
+     * let ll = new LngLat(-73.9567, 40.7789);
      *
      * console.log(llb.contains(ll)); // = true
      * ```
      */
-    contains(lnglat: LngLatLike) {
+    contains(lnglat: LngLatLike): boolean {
         const {lng, lat} = LngLat.convert(lnglat);
 
         const containsLatitude = this._sw.lat <= lat && lat <= this._ne.lat;
@@ -290,18 +289,75 @@ export class LngLatBounds {
     }
 
     /**
+     * Checks if this bounding box intersects with another bounding box.
+     *
+     * Returns true if the bounding boxes share any area, including cases where
+     * they only touch along an edge or at a corner.
+     *
+     * This method properly handles cases where either or both bounding boxes cross
+     * the antimeridian (date line).
+     */
+    intersects(other: LngLatBoundsLike): boolean {
+        other = LngLatBounds.convert(other);
+
+        const latIntersects =
+            other.getNorth() >= this.getSouth() &&
+            other.getSouth() <= this.getNorth();
+
+        if (!latIntersects) return false;
+
+        // Check if either bound covers the full world (|span| >= 360°)
+        // This must be done before wrapping to preserve the span information
+        const thisSpan = Math.abs(this.getEast() - this.getWest());
+        const otherSpan = Math.abs(other.getEast() - other.getWest());
+
+        if (thisSpan >= 360 || otherSpan >= 360) {
+            return true;
+        }
+
+        // Normalize longitudes to [-180, 180] range
+        const thisWest = wrap(this.getWest(), -180, 180);
+        const thisEast = wrap(this.getEast(), -180, 180);
+        const otherWest = wrap(other.getWest(), -180, 180);
+        const otherEast = wrap(other.getEast(), -180, 180);
+
+        // Check if either bounds wraps around the antimeridian
+        // Use strict inequality: equal values indicate zero-width bounds (e.g., a point), not wrapping
+        const thisWraps = thisWest > thisEast;
+        const otherWraps = otherWest > otherEast;
+
+        // Both wrap: they always intersect
+        if (thisWraps && otherWraps) {
+            return true;
+        }
+
+        // Only this wraps: intersects if other is outside the gap
+        if (thisWraps) {
+            return otherEast >= thisWest || otherWest <= thisEast;
+        }
+
+        if (otherWraps) {
+            // Only other wraps: intersects if this is outside the gap
+            return thisEast >= otherWest || thisWest <= otherEast;
+        }
+
+        // Neither wraps: standard intersection check
+        return otherWest <= thisEast && otherEast >= thisWest;
+    }
+
+    /**
      * Converts an array to a `LngLatBounds` object.
      *
      * If a `LngLatBounds` object is passed in, the function returns it unchanged.
      *
-     * Internally, the function calls `LngLat#convert` to convert arrays to `LngLat` values.
+     * Internally, the function calls {@link LngLat.convert} to convert arrays to `LngLat` values.
      *
      * @param input - An array of two coordinates to convert, or a `LngLatBounds` object to return.
      * @returns A new `LngLatBounds` object, if a conversion occurred, or the original `LngLatBounds` object.
      * @example
      * ```ts
      * let arr = [[-73.9876, 40.7661], [-73.9397, 40.8002]];
-     * let llb = maplibregl.LngLatBounds.convert(arr); // = LngLatBounds {_sw: LngLat {lng: -73.9876, lat: 40.7661}, _ne: LngLat {lng: -73.9397, lat: 40.8002}}
+     * let llb = LngLatBounds.convert(arr); // = LngLatBounds {_sw: LngLat {lng: -73.9876, lat: 40.7661}, _ne: LngLat {lng: -73.9397, lat: 40.8002}}
      * ```
      */
     static convert(input: LngLatBoundsLike | null): LngLatBounds {
@@ -318,8 +374,8 @@ export class LngLatBounds {
      * @returns A new `LngLatBounds` object representing the coordinates extended by the `radius`.
      * @example
      * ```ts
-     * let center = new maplibregl.LngLat(-73.9749, 40.7736);
-     * maplibregl.LngLatBounds.fromLngLat(100).toArray(); // = [[-73.97501862141328, 40.77351016847229], [-73.97478137858673, 40.77368983152771]]
+     * let center = new LngLat(-73.9749, 40.7736);
+     * LngLatBounds.fromLngLat(100).toArray(); // = [[-73.97501862141328, 40.77351016847229], [-73.97478137858673, 40.77368983152771]]
      * ```
      */
     static fromLngLat(center: LngLat, radius:number = 0): LngLatBounds {
@@ -330,4 +386,30 @@ export class LngLatBounds {
         return new LngLatBounds(new LngLat(center.lng - lngAccuracy, center.lat - latAccuracy),
             new LngLat(center.lng + lngAccuracy, center.lat + latAccuracy));
     }
+
+    /**
+     * Adjusts the given bounds to handle the case where the bounds cross the 180th meridian (antimeridian).
+     *
+     * @returns The adjusted LngLatBounds
+     * @example
+     * ```ts
+     * let bounds = new LngLatBounds([175.813127, -20.157768], [-178. 340903, -15.449124]);
+     * let adjustedBounds = bounds.adjustAntiMeridian();
+     * // adjustedBounds will be: [[175.813127, -20.157768], [181.659097, -15.449124]]
+     * ```
+     */
+    adjustAntiMeridian(): LngLatBounds {
+        const sw = new LngLat(this._sw.lng, this._sw.lat);
+        const ne = new LngLat(this._ne.lng, this._ne.lat);
+
+        if (sw.lng > ne.lng) {
+            return new LngLatBounds(
+                sw,
+                new LngLat(ne.lng + 360, ne.lat)
+            );
+        }
+
+        return new LngLatBounds(sw, ne);
+    }
+
 }

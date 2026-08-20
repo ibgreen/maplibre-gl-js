@@ -1,18 +1,29 @@
-import {GetResourceResponse, getJSON} from '../util/ajax';
-import {ImageRequest} from '../util/image_request';
-import {ResourceType} from '../util/request_manager';
+import {type GetResourceResponse, getJSON} from '../util/ajax.ts';
+import {ImageRequest} from '../util/image_request.ts';
+import {ResourceType} from '../util/request_manager.ts';
 
-import {browser} from '../util/browser';
-import {coerceSpriteToArray} from '../util/style';
+import {browser} from '../util/browser.ts';
+import {coerceSpriteToArray} from '../util/style.ts';
 
 import type {SpriteSpecification} from '@maplibre/maplibre-gl-style-spec';
-import type {SpriteJSON, StyleImage} from './style_image';
-import type {RequestManager} from '../util/request_manager';
+import type {SpriteJSON, StyleImage} from './style_image.ts';
+import type {RequestManager} from '../util/request_manager.ts';
 
 export type LoadSpriteResult = {
     [spriteName: string]: {
         [id: string]: StyleImage;
     };
+};
+
+export function normalizeSpriteURL(url: string, format: string, extension: string): string {
+    try {
+        const parsed = new URL(url);
+        parsed.pathname += `${format}${extension}`;
+        return parsed.toString();
+    }
+    catch {
+        throw new Error(`Invalid sprite URL "${url}", must be absolute. Modify style specification directly or use TransformStyleFunction to correct the issue dynamically`);
+    }
 }
 
 export async function loadSprite(
@@ -28,10 +39,10 @@ export async function loadSprite(
     const imagesMap: {[id: string]: Promise<GetResourceResponse<HTMLImageElement | ImageBitmap>>} = {};
 
     for (const {id, url} of spriteArray) {
-        const jsonRequestParameters = requestManager.transformRequest(requestManager.normalizeSpriteURL(url, format, '.json'), ResourceType.SpriteJSON);
+        const jsonRequestParameters = await requestManager.transformRequest(normalizeSpriteURL(url, format, '.json'), ResourceType.SpriteJSON);
         jsonsMap[id] = getJSON<SpriteJSON>(jsonRequestParameters, abortController);
 
-        const imageRequestParameters = requestManager.transformRequest(requestManager.normalizeSpriteURL(url, format, '.png'), ResourceType.SpriteImage);
+        const imageRequestParameters = await requestManager.transformRequest(normalizeSpriteURL(url, format, '.png'), ResourceType.SpriteImage);
         imagesMap[id] = ImageRequest.getImage(imageRequestParameters, abortController);
     }
 
@@ -55,9 +66,9 @@ async function doOnceCompleted(
         const json = (await jsonsMap[spriteName]).data;
 
         for (const id in json) {
-            const {width, height, x, y, sdf, pixelRatio, stretchX, stretchY, content} = json[id];
+            const {width, height, x, y, sdf, pixelRatio, stretchX, stretchY, content, textFitWidth, textFitHeight} = json[id];
             const spriteData = {width, height, x, y, context};
-            result[spriteName][id] = {data: null, pixelRatio, sdf, stretchX, stretchY, content, spriteData};
+            result[spriteName][id] = {data: null, pixelRatio, sdf, stretchX, stretchY, content, textFitWidth, textFitHeight, spriteData};
         }
     }
 

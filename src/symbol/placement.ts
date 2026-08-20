@@ -1,28 +1,27 @@
-import {CollisionIndex} from './collision_index';
-import type {FeatureKey} from './collision_index';
-import {EXTENT} from '../data/extent';
-import * as symbolSize from './symbol_size';
-import * as projection from './projection';
-import {getAnchorJustification} from './symbol_layout';
-import {getAnchorAlignment, WritingMode} from './shaping';
-import {mat4} from 'gl-matrix';
-import {pixelsToTileUnits} from '../source/pixels_to_tile_units';
+import {CollisionIndex, viewportPadding} from './collision_index.ts';
+import type {FeatureKey, PlacedBox, PlacedCircles} from './collision_index.ts';
+import {EXTENT} from '../data/extent.ts';
+import * as symbolSize from './symbol_size.ts';
+import * as projection from './projection.ts';
+import {getAnchorJustification} from './symbol_layout.ts';
+import {getAnchorAlignment, WritingMode} from './shaping.ts';
+import {type mat4} from 'gl-matrix';
+import {pixelsToTileUnits} from '../source/pixels_to_tile_units.ts';
 import Point from '@mapbox/point-geometry';
-import type {Transform} from '../geo/transform';
-import type {StyleLayer} from '../style/style_layer';
-import {PossiblyEvaluated} from '../style/properties';
-import type {SymbolLayoutProps, SymbolLayoutPropsPossiblyEvaluated} from '../style/style_layer/symbol_style_layer_properties.g';
-import {getOverlapMode, OverlapMode} from '../style/style_layer/overlap_mode';
+import type {IReadonlyTransform, ITransform} from '../geo/transform_interface.ts';
+import type {StyleLayer} from '../style/style_layer.ts';
+import {type PossiblyEvaluated} from '../style/properties.ts';
+import type {SymbolLayoutProps, SymbolLayoutPropsPossiblyEvaluated} from '../style/style_layer/symbol_style_layer_properties.g.ts';
+import {getOverlapMode, type OverlapMode} from '../style/style_layer/overlap_mode.ts';
 
-import type {Tile} from '../source/tile';
-import {SymbolBucket, CollisionArrays, SingleCollisionBox} from '../data/bucket/symbol_bucket';
-
-import type {CollisionBoxArray, CollisionVertexArray, SymbolInstance, TextAnchorOffset} from '../data/array_types.g';
-import type {FeatureIndex} from '../data/feature_index';
-import type {OverscaledTileID} from '../source/tile_id';
-import {Terrain} from '../render/terrain';
-import {warnOnce} from '../util/util';
-import {TextAnchor, TextAnchorEnum} from '../style/style_layer/variable_text_anchor';
+import type {Tile} from '../tile/tile.ts';
+import type {SymbolBucket, CollisionArrays, SingleCollisionBox, SymbolBuffers} from '../data/bucket/symbol_bucket.ts';
+import type {CollisionBoxArray, CollisionVertexArray, SymbolInstance, TextAnchorOffset} from '../data/array_types.g.ts';
+import type {FeatureIndex} from '../data/feature_index.ts';
+import type {OverscaledTileID, UnwrappedTileID} from '../tile/tile_id.ts';
+import {type Terrain} from '../render/terrain.ts';
+import {translatePosition, warnOnce} from '../util/util.ts';
+import {type TextAnchor, TextAnchorEnum} from '../style/style_layer/variable_text_anchor.ts';
 
 class OpacityState {
     opacity: number;
@@ -35,7 +34,7 @@ class OpacityState {
         }
         this.placed = placed;
     }
-    isHidden() {
+    isHidden(): boolean {
         return this.opacity === 0 && !this.placed;
     }
 }
@@ -47,7 +46,7 @@ class JointOpacityState {
         this.text = new OpacityState(prevState ? prevState.text : null, increment, placedText, skipFade);
         this.icon = new OpacityState(prevState ? prevState.icon : null, increment, placedIcon, skipFade);
     }
-    isHidden() {
+    isHidden(): boolean {
         return this.text.isHidden() && this.icon.isHidden();
     }
 }
@@ -67,26 +66,13 @@ class JointPlacement {
     }
 }
 
-class CollisionCircleArray {
-    // Stores collision circles and placement matrices of a bucket for debug rendering.
-    invProjMatrix: mat4;
-    viewportMatrix: mat4;
-    circles: Array<number>;
-
-    constructor() {
-        this.invProjMatrix = mat4.create();
-        this.viewportMatrix = mat4.create();
-        this.circles = [];
-    }
-}
-
 export class RetainedQueryData {
     bucketInstanceId: number;
     featureIndex: FeatureIndex;
     sourceLayerIndex: number;
     bucketIndex: number;
     tileID: OverscaledTileID;
-    featureSortOrder: Array<number>;
+    featureSortOrder: number[];
     constructor(bucketInstanceId: number,
         featureIndex: FeatureIndex,
         sourceLayerIndex: number,
@@ -116,7 +102,7 @@ class CollisionGroups {
         this.collisionGroups = {};
     }
 
-    get(sourceID: string) {
+    get(sourceID: string): CollisionGroup {
         // The predicate/groupID mechanism allows for arbitrary grouping,
         // but the current interface defines one source == one group when
         // crossSourceCollisions == true.
@@ -153,26 +139,6 @@ function calculateVariableLayoutShift(
     );
 }
 
-function shiftVariableCollisionBox(collisionBox: SingleCollisionBox,
-    shiftX: number, shiftY: number,
-    rotateWithMap: boolean, pitchWithMap: boolean,
-    angle: number) {
-    const {x1, x2, y1, y2, anchorPointX, anchorPointY} = collisionBox;
-    const rotatedOffset = new Point(shiftX, shiftY);
-    if (rotateWithMap) {
-        rotatedOffset._rotate(pitchWithMap ? angle : -angle);
-    }
-    return {
-        x1: x1 + rotatedOffset.x,
-        y1: y1 + rotatedOffset.y,
-        x2: x2 + rotatedOffset.x,
-        y2: y2 + rotatedOffset.y,
-        // symbol anchor point stays the same regardless of text-anchor
-        anchorPointX,
-        anchorPointY
-    };
-}
-
 export type VariableOffset = {
     textOffset: [number, number];
     width: number;
@@ -185,9 +151,10 @@ export type VariableOffset = {
 type TileLayerParameters = {
     bucket: SymbolBucket;
     layout: PossiblyEvaluated<SymbolLayoutProps, SymbolLayoutPropsPossiblyEvaluated>;
-    posMatrix: mat4;
-    textLabelPlaneMatrix: mat4;
-    labelToScreenMatrix: mat4;
+    translationText: [number, number];
+    translationIcon: [number, number];
+    unwrappedTileID: UnwrappedTileID;
+    pitchedLabelPlaneMatrix: mat4;
     scale: number;
     textPixelRatio: number;
     holdingForFade: boolean;
@@ -209,7 +176,7 @@ export type BucketPart = {
 export type CrossTileID = string | number;
 
 export class Placement {
-    transform: Transform;
+    transform: IReadonlyTransform;
     terrain: Terrain;
     collisionIndex: CollisionIndex;
     placements: {
@@ -236,10 +203,14 @@ export class Placement {
     prevPlacement: Placement;
     zoomAtLastRecencyCheck: number;
     collisionCircleArrays: {
-        [k in any]: CollisionCircleArray;
+        [k in any]: number[];
     };
+    collisionBoxArrays: Map<number, Map<number, {
+        text: number[];
+        icon: number[];
+    }>>;
 
-    constructor(transform: Transform, terrain: Terrain, fadeDuration: number, crossSourceCollisions: boolean, prevPlacement?: Placement) {
+    constructor(transform: ITransform, terrain: Terrain, fadeDuration: number, crossSourceCollisions: boolean, prevPlacement?: Placement) {
         this.transform = transform.clone();
         this.terrain = terrain;
         this.collisionIndex = new CollisionIndex(this.transform);
@@ -252,6 +223,10 @@ export class Placement {
         this.retainedQueryData = {};
         this.collisionGroups = new CollisionGroups(crossSourceCollisions);
         this.collisionCircleArrays = {};
+        this.collisionBoxArrays = new Map<number, Map<number, {
+            text: number[];
+            icon: number[];
+        }>>();
 
         this.prevPlacement = prevPlacement;
         if (prevPlacement) {
@@ -261,7 +236,13 @@ export class Placement {
         this.placedOrientations = {};
     }
 
-    getBucketParts(results: Array<BucketPart>, styleLayer: StyleLayer, tile: Tile, sortAcrossTiles: boolean) {
+    private _getTerrainElevationFunc(tileID: OverscaledTileID) {
+        const terrain = this.terrain;
+        if (!terrain) return null;
+        return (x: number, y: number) => terrain.getElevation(tileID, x, y);
+    }
+
+    getBucketParts(results: BucketPart[], styleLayer: StyleLayer, tile: Tile, sortAcrossTiles: boolean): void {
         const symbolBucket = (tile.getBucket(styleLayer) as SymbolBucket);
         const bucketFeatureIndex = tile.latestFeatureIndex;
         if (!symbolBucket || !bucketFeatureIndex || styleLayer.id !== symbolBucket.layerIds[0])
@@ -270,34 +251,29 @@ export class Placement {
         const collisionBoxArray = tile.collisionBoxArray;
 
         const layout = symbolBucket.layers[0].layout;
+        const paint = symbolBucket.layers[0].paint;
 
         const scale = Math.pow(2, this.transform.zoom - tile.tileID.overscaledZ);
         const textPixelRatio = tile.tileSize / EXTENT;
 
-        const posMatrix = this.transform.calculatePosMatrix(tile.tileID.toUnwrapped());
+        const unwrappedTileID = tile.tileID.toUnwrapped();
 
-        const pitchWithMap = layout.get('text-pitch-alignment') === 'map';
         const rotateWithMap = layout.get('text-rotation-alignment') === 'map';
         const pixelsToTiles = pixelsToTileUnits(tile, 1, this.transform.zoom);
 
-        const textLabelPlaneMatrix = projection.getLabelPlaneMatrix(posMatrix,
-            pitchWithMap,
-            rotateWithMap,
-            this.transform,
-            pixelsToTiles);
+        const translationText = translatePosition(
+            this.collisionIndex.transform,
+            tile,
+            paint.get('text-translate'),
+            paint.get('text-translate-anchor'),);
 
-        let labelToScreenMatrix = null;
+        const translationIcon = translatePosition(
+            this.collisionIndex.transform,
+            tile,
+            paint.get('icon-translate'),
+            paint.get('icon-translate-anchor'),);
 
-        if (pitchWithMap) {
-            const glMatrix = projection.getGlCoordMatrix(
-                posMatrix,
-                pitchWithMap,
-                rotateWithMap,
-                this.transform,
-                pixelsToTiles);
-
-            labelToScreenMatrix = mat4.multiply([] as any, this.transform.labelPlaneMatrix, glMatrix);
-        }
+        const pitchedLabelPlaneMatrix = projection.getPitchedLabelPlaneMatrix(rotateWithMap, this.transform, pixelsToTiles);
 
         // As long as this placement lives, we have to hold onto this bucket's
         // matching FeatureIndex/data for querying purposes
@@ -309,15 +285,16 @@ export class Placement {
             tile.tileID
         );
 
-        const parameters = {
+        const parameters: TileLayerParameters = {
             bucket: symbolBucket,
             layout,
-            posMatrix,
-            textLabelPlaneMatrix,
-            labelToScreenMatrix,
+            translationText,
+            translationIcon,
+            unwrappedTileID,
+            pitchedLabelPlaneMatrix,
             scale,
             textPixelRatio,
-            holdingForFade: tile.holdingForFade(),
+            holdingForFade: tile.holdingForSymbolFade(),
             collisionBoxArray,
             partiallyEvaluatedTextSize: symbolSize.evaluateSizeForZoom(symbolBucket.textSizeData, this.transform.zoom),
             collisionGroup: this.collisionGroups.get(symbolBucket.sourceID)
@@ -346,49 +323,66 @@ export class Placement {
         rotateWithMap: boolean,
         pitchWithMap: boolean,
         textPixelRatio: number,
-        posMatrix: mat4,
+        tileID: OverscaledTileID,
+        unwrappedTileID: UnwrappedTileID,
         collisionGroup: CollisionGroup,
         textOverlapMode: OverlapMode,
         symbolInstance: SymbolInstance,
         bucket: SymbolBucket,
         orientation: number,
+        translationText: [number, number],
+        translationIcon: [number, number],
         iconBox?: SingleCollisionBox | null,
-        getElevation?: (x: number, y: number) => number
+        getElevation?: (x: number, y: number) => number,
+        simpleProjectionMatrix?: mat4,
     ): {
-            shift: Point;
-            placedGlyphBoxes: {
-                box: Array<number>;
-                offscreen: boolean;
-            };
-        } {
+        shift: Point;
+        placedGlyphBoxes: PlacedBox;
+    } {
 
         const anchor = TextAnchorEnum[textAnchorOffset.textAnchor] as TextAnchor;
         const textOffset = [textAnchorOffset.textOffset0, textAnchorOffset.textOffset1] as [number, number];
         const shift = calculateVariableLayoutShift(anchor, width, height, textOffset, textBoxScale);
 
         const placedGlyphBoxes = this.collisionIndex.placeCollisionBox(
-            shiftVariableCollisionBox(
-                textBox, shift.x, shift.y,
-                rotateWithMap, pitchWithMap, this.transform.angle),
-            textOverlapMode, textPixelRatio, posMatrix, collisionGroup.predicate, getElevation);
+            textBox,
+            textOverlapMode,
+            textPixelRatio,
+            tileID,
+            unwrappedTileID,
+            pitchWithMap,
+            rotateWithMap,
+            translationText,
+            collisionGroup.predicate,
+            getElevation,
+            shift,
+            simpleProjectionMatrix,
+        );
 
         if (iconBox) {
             const placedIconBoxes = this.collisionIndex.placeCollisionBox(
-                shiftVariableCollisionBox(
-                    iconBox, shift.x, shift.y,
-                    rotateWithMap, pitchWithMap, this.transform.angle),
-                textOverlapMode, textPixelRatio, posMatrix, collisionGroup.predicate, getElevation);
-            if (placedIconBoxes.box.length === 0) return;
+                iconBox,
+                textOverlapMode,
+                textPixelRatio,
+                tileID,
+                unwrappedTileID,
+                pitchWithMap,
+                rotateWithMap,
+                translationIcon,
+                collisionGroup.predicate,
+                getElevation,
+                shift,
+                simpleProjectionMatrix,
+            );
+            if (!placedIconBoxes.placeable) return;
         }
 
-        if (placedGlyphBoxes.box.length > 0) {
+        if (placedGlyphBoxes.placeable) {
             let prevAnchor;
             // If this label was placed in the previous placement, record the anchor position
             // to allow us to animate the transition
-            if (this.prevPlacement &&
-                this.prevPlacement.variableOffsets[symbolInstance.crossTileID] &&
-                this.prevPlacement.placements[symbolInstance.crossTileID] &&
-                this.prevPlacement.placements[symbolInstance.crossTileID].text) {
+            if (this.prevPlacement?.variableOffsets[symbolInstance.crossTileID] &&
+                this.prevPlacement?.placements[symbolInstance.crossTileID]?.text) {
                 prevAnchor = this.prevPlacement.variableOffsets[symbolInstance.crossTileID].anchor;
             }
             if (symbolInstance.crossTileID === 0) throw new Error('symbolInstance.crossTileID can\'t be 0');
@@ -413,14 +407,15 @@ export class Placement {
 
     placeLayerBucketPart(bucketPart: BucketPart, seenCrossTileIDs: {
         [k in string | number]: boolean;
-    }, showCollisionBoxes: boolean) {
+    }, showCollisionBoxes: boolean): void {
 
         const {
             bucket,
             layout,
-            posMatrix,
-            textLabelPlaneMatrix,
-            labelToScreenMatrix,
+            translationText,
+            translationIcon,
+            unwrappedTileID,
+            pitchedLabelPlaneMatrix,
             textPixelRatio,
             holdingForFade,
             collisionBoxArray,
@@ -461,9 +456,10 @@ export class Placement {
         }
 
         const tileID = this.retainedQueryData[bucket.bucketInstanceId].tileID;
-        const getElevation = this.terrain ? (x: number, y: number) => this.terrain.getElevation(tileID, x, y) : null;
+        const getElevation = this._getTerrainElevationFunc(tileID);
+        const simpleProjectionMatrix = this.transform.getFastPathSimpleProjectionMatrix(tileID);
 
-        const placeSymbol = (symbolInstance: SymbolInstance, collisionArrays: CollisionArrays) => {
+        const placeSymbol = (symbolInstance: SymbolInstance, collisionArrays: CollisionArrays, symbolIndex: number) => {
             if (seenCrossTileIDs[symbolInstance.crossTileID]) return;
             if (holdingForFade) {
                 // Mark all symbols from this tile as "not placed", but don't add to seenCrossTileIDs, because we don't
@@ -477,12 +473,12 @@ export class Placement {
             let offscreen = true;
             let shift = null;
 
-            let placed = {box: null, offscreen: null};
-            let placedVerticalText = {box: null, offscreen: null};
+            let placed: PlacedBox = {box: null, placeable: false, offscreen: null, occluded: false};
+            let placedVerticalText = {box: null, placeable: false, offscreen: null};
 
-            let placedGlyphBoxes = null;
-            let placedGlyphCircles = null;
-            let placedIconBoxes = null;
+            let placedGlyphBoxes: PlacedBox = null;
+            let placedGlyphCircles: PlacedCircles = null;
+            let placedIconBoxes: PlacedBox = null;
             let textFeatureIndex = 0;
             let verticalTextFeatureIndex = 0;
             let iconFeatureIndex = 0;
@@ -521,7 +517,7 @@ export class Placement {
                             } else {
                                 placed = placeHorizontalFn();
                             }
-                            if (placed && placed.box && placed.box.length) break;
+                            if (placed?.placeable) break;
                         }
                     } else {
                         placed = placeHorizontalFn();
@@ -538,11 +534,17 @@ export class Placement {
                             collisionTextBox,
                             textOverlapMode,
                             textPixelRatio,
-                            posMatrix,
+                            tileID,
+                            unwrappedTileID,
+                            pitchWithMap,
+                            rotateWithMap,
+                            translationText,
                             collisionGroup.predicate,
-                            getElevation
+                            getElevation,
+                            undefined,
+                            simpleProjectionMatrix,
                         );
-                        if (placedFeature && placedFeature.box && placedFeature.box.length) {
+                        if (placedFeature?.placeable) {
                             this.markUsedOrientation(bucket, orientation, symbolInstance);
                             this.placedOrientations[symbolInstance.crossTileID] = orientation;
                         }
@@ -562,7 +564,7 @@ export class Placement {
                     };
 
                     placeTextForPlacementModes(placeHorizontal, placeVertical);
-                    updatePreviousOrientationIfNotPlaced(placed && placed.box && placed.box.length);
+                    updatePreviousOrientationIfNotPlaced(placed?.placeable);
 
                 } else {
                     // If this symbol was in the last placement, prefer placement using same anchor, if it's still available
@@ -574,10 +576,7 @@ export class Placement {
                         const textBoxScale = symbolInstance.textBoxScale;
                         const variableIconBox = hasIconTextFit && (iconOverlapMode === 'never') ? collisionIconBox : null;
 
-                        let placedBox: {
-                            box: Array<number>;
-                            offscreen: boolean;
-                        } = {box: [], offscreen: false};
+                        let placedBox: PlacedBox = null;
                         let placementPasses = (textOverlapMode === 'never') ? 1 : 2;
                         let overlapMode: OverlapMode = 'never';
 
@@ -595,12 +594,12 @@ export class Placement {
 
                                 const result = this.attemptAnchorPlacement(
                                     textAnchorOffset, collisionTextBox, width, height,
-                                    textBoxScale, rotateWithMap, pitchWithMap, textPixelRatio, posMatrix,
-                                    collisionGroup, overlapMode, symbolInstance, bucket, orientation, variableIconBox, getElevation);
+                                    textBoxScale, rotateWithMap, pitchWithMap, textPixelRatio, tileID, unwrappedTileID,
+                                    collisionGroup, overlapMode, symbolInstance, bucket, orientation, translationText, translationIcon, variableIconBox, getElevation);
 
                                 if (result) {
                                     placedBox = result.placedGlyphBoxes;
-                                    if (placedBox && placedBox.box && placedBox.box.length) {
+                                    if (placedBox?.placeable) {
                                         placeText = true;
                                         shift = result.shift;
                                         return placedBox;
@@ -615,6 +614,31 @@ export class Placement {
                             }
                         }
 
+                        if (showCollisionBoxes && !placedBox) {
+                            // No box was successfully placed
+                            // Generate bounds for a fake centered box, so that we can at least display something for collision debug.
+                            const placedFakeGlyphBox = this.collisionIndex.placeCollisionBox(
+                                textBox,
+                                'always', // Skips expensive collision check with already placed boxes
+                                textPixelRatio,
+                                tileID,
+                                unwrappedTileID,
+                                pitchWithMap,
+                                rotateWithMap,
+                                translationText,
+                                collisionGroup.predicate,
+                                getElevation,
+                                undefined,
+                                simpleProjectionMatrix,
+                            );
+                            placedBox = {
+                                box: placedFakeGlyphBox.box,
+                                offscreen: false,
+                                placeable: false,
+                                occluded: false,
+                            };
+                        }
+
                         return placedBox;
                     };
 
@@ -624,21 +648,21 @@ export class Placement {
 
                     const placeVertical = () => {
                         const verticalTextBox = collisionArrays.verticalTextBox;
-                        const wasPlaced = placed && placed.box && placed.box.length;
+                        const wasPlaced = placed?.placeable;
                         if (bucket.allowVerticalPlacement && !wasPlaced && symbolInstance.numVerticalGlyphVertices > 0 && verticalTextBox) {
                             return placeBoxForVariableAnchors(verticalTextBox, collisionArrays.verticalIconBox, WritingMode.vertical);
                         }
-                        return {box: null, offscreen: null};
+                        return {box: null, occluded: true, offscreen: null};
                     };
 
                     placeTextForPlacementModes(placeHorizontal, placeVertical);
 
                     if (placed) {
-                        placeText = placed.box;
+                        placeText = placed.placeable;
                         offscreen = placed.offscreen;
                     }
 
-                    const prevOrientation = updatePreviousOrientationIfNotPlaced(placed && placed.box);
+                    const prevOrientation = updatePreviousOrientationIfNotPlaced(placed?.placeable);
 
                     // If we didn't get placed, we still need to copy our position from the last placement for
                     // fade animations
@@ -654,11 +678,10 @@ export class Placement {
             }
 
             placedGlyphBoxes = placed;
-            placeText = placedGlyphBoxes && placedGlyphBoxes.box && placedGlyphBoxes.box.length > 0;
+            placeText = placedGlyphBoxes?.placeable;
+            offscreen = placedGlyphBoxes?.offscreen;
 
-            offscreen = placedGlyphBoxes && placedGlyphBoxes.offscreen;
-
-            if (symbolInstance.useRuntimeCollisionCircles) {
+            if (symbolInstance.useRuntimeCollisionCircles && symbolInstance.centerJustifiedTextSymbolIndex >= 0) {
                 const placedSymbol = bucket.text.placedSymbolArray.get(symbolInstance.centerJustifiedTextSymbolIndex);
                 const fontSize = symbolSize.evaluateSizeForFeature(bucket.textSizeData, partiallyEvaluatedTextSize, placedSymbol);
 
@@ -671,14 +694,14 @@ export class Placement {
                     bucket.lineVertexArray,
                     bucket.glyphOffsetArray,
                     fontSize,
-                    posMatrix,
-                    textLabelPlaneMatrix,
-                    labelToScreenMatrix,
+                    unwrappedTileID,
+                    pitchedLabelPlaneMatrix,
                     showCollisionBoxes,
                     pitchWithMap,
                     collisionGroup.predicate,
                     circlePixelDiameter,
                     textPixelPadding,
+                    translationText,
                     getElevation
                 );
 
@@ -691,7 +714,7 @@ export class Placement {
                 // in this case, but for now quirks in text-anchor
                 // and text-offset may prevent that from being true.
                 placeText = textAlwaysOverlap || (placedGlyphCircles.circles.length > 0 && !placedGlyphCircles.collisionDetected);
-                offscreen = offscreen && placedGlyphCircles.offscreen;
+                offscreen &&= placedGlyphCircles.offscreen;
             }
 
             if (collisionArrays.iconFeatureIndex) {
@@ -700,23 +723,30 @@ export class Placement {
 
             if (collisionArrays.iconBox) {
                 const placeIconFeature = iconBox => {
-                    const shiftedIconBox = hasIconTextFit && shift ?
-                        shiftVariableCollisionBox(
-                            iconBox, shift.x, shift.y,
-                            rotateWithMap, pitchWithMap, this.transform.angle) :
-                        iconBox;
-                    return this.collisionIndex.placeCollisionBox(shiftedIconBox,
-                        iconOverlapMode, textPixelRatio, posMatrix, collisionGroup.predicate, getElevation);
+                    return this.collisionIndex.placeCollisionBox(
+                        iconBox,
+                        iconOverlapMode,
+                        textPixelRatio,
+                        tileID,
+                        unwrappedTileID,
+                        pitchWithMap,
+                        rotateWithMap,
+                        translationIcon,
+                        collisionGroup.predicate,
+                        getElevation,
+                        (hasIconTextFit && shift) ? shift : undefined,
+                        simpleProjectionMatrix,
+                    );
                 };
 
-                if (placedVerticalText && placedVerticalText.box && placedVerticalText.box.length && collisionArrays.verticalIconBox) {
+                if (placedVerticalText && placedVerticalText.placeable && collisionArrays.verticalIconBox) {
                     placedIconBoxes = placeIconFeature(collisionArrays.verticalIconBox);
-                    placeIcon = placedIconBoxes.box.length > 0;
+                    placeIcon = placedIconBoxes.placeable;
                 } else {
                     placedIconBoxes = placeIconFeature(collisionArrays.iconBox);
-                    placeIcon = placedIconBoxes.box.length > 0;
+                    placeIcon = placedIconBoxes.placeable;
                 }
-                offscreen = offscreen && placedIconBoxes.offscreen;
+                offscreen &&= placedIconBoxes.offscreen;
             }
 
             const iconWithoutText = textOptional ||
@@ -729,11 +759,14 @@ export class Placement {
             } else if (!textWithoutIcon) {
                 placeText = placeIcon && placeText;
             } else if (!iconWithoutText) {
-                placeIcon = placeIcon && placeText;
+                placeIcon &&= placeText;
             }
 
-            if (placeText && placedGlyphBoxes && placedGlyphBoxes.box) {
-                if (placedVerticalText && placedVerticalText.box && verticalTextFeatureIndex) {
+            const hasTextBox = placeText && placedGlyphBoxes.placeable;
+            const hasIconBox = placeIcon && placedIconBoxes.placeable;
+
+            if (hasTextBox) {
+                if (placedVerticalText && placedVerticalText.placeable && verticalTextFeatureIndex) {
                     this.collisionIndex.insertCollisionBox(
                         placedGlyphBoxes.box,
                         textOverlapMode,
@@ -752,7 +785,7 @@ export class Placement {
                 }
 
             }
-            if (placeIcon && placedIconBoxes) {
+            if (hasIconBox) {
                 this.collisionIndex.insertCollisionBox(
                     placedIconBoxes.box,
                     iconOverlapMode,
@@ -771,57 +804,96 @@ export class Placement {
                         textFeatureIndex,
                         collisionGroup.ID);
                 }
+            }
 
-                if (showCollisionBoxes) {
-                    const id = bucket.bucketInstanceId;
-                    let circleArray = this.collisionCircleArrays[id];
-
-                    // Group collision circles together by bucket. Circles can't be pushed forward for rendering yet as the symbol placement
-                    // for a bucket is not guaranteed to be complete before the commit-function has been called
-                    if (circleArray === undefined)
-                        circleArray = this.collisionCircleArrays[id] = new CollisionCircleArray();
-
-                    for (let i = 0; i < placedGlyphCircles.circles.length; i += 4) {
-                        circleArray.circles.push(placedGlyphCircles.circles[i + 0]);              // x
-                        circleArray.circles.push(placedGlyphCircles.circles[i + 1]);              // y
-                        circleArray.circles.push(placedGlyphCircles.circles[i + 2]);              // radius
-                        circleArray.circles.push(placedGlyphCircles.collisionDetected ? 1 : 0);   // collisionDetected-flag
-                    }
-                }
+            if (showCollisionBoxes) {
+                this.storeCollisionData(bucket.bucketInstanceId, symbolIndex, collisionArrays, placedGlyphBoxes, placedIconBoxes, placedGlyphCircles);
             }
 
             if (symbolInstance.crossTileID === 0) throw new Error('symbolInstance.crossTileID can\'t be 0');
             if (bucket.bucketInstanceId === 0) throw new Error('bucket.bucketInstanceId can\'t be 0');
 
-            this.placements[symbolInstance.crossTileID] = new JointPlacement(placeText || alwaysShowText, placeIcon || alwaysShowIcon, offscreen || bucket.justReloaded);
+            // Do not show text or icons that are occluded by the globe, even if overlap mode is 'always'!
+            const textVisible: boolean = (placeText || alwaysShowText) && !(placedGlyphBoxes?.occluded);
+            const iconVisible = (placeIcon || alwaysShowIcon) && !(placedIconBoxes?.occluded);
+            this.placements[symbolInstance.crossTileID] = new JointPlacement(textVisible, iconVisible, offscreen || bucket.justReloaded);
             seenCrossTileIDs[symbolInstance.crossTileID] = true;
         };
 
         if (zOrderByViewportY) {
             if (bucketPart.symbolInstanceStart !== 0) throw new Error('bucket.bucketInstanceId should be 0');
-            const symbolIndexes = bucket.getSortedSymbolIndexes(this.transform.angle);
+            const symbolIndexes = bucket.getSortedSymbolIndexes(-this.transform.bearingInRadians);
             for (let i = symbolIndexes.length - 1; i >= 0; --i) {
                 const symbolIndex = symbolIndexes[i];
-                placeSymbol(bucket.symbolInstances.get(symbolIndex), bucket.collisionArrays[symbolIndex]);
+                placeSymbol(bucket.symbolInstances.get(symbolIndex), bucket.collisionArrays[symbolIndex], symbolIndex);
             }
         } else {
             for (let i = bucketPart.symbolInstanceStart; i < bucketPart.symbolInstanceEnd; i++) {
-                placeSymbol(bucket.symbolInstances.get(i), bucket.collisionArrays[i]);
+                placeSymbol(bucket.symbolInstances.get(i), bucket.collisionArrays[i], i);
             }
-        }
-
-        if (showCollisionBoxes && bucket.bucketInstanceId in this.collisionCircleArrays) {
-            const circleArray = this.collisionCircleArrays[bucket.bucketInstanceId];
-
-            // Store viewport and inverse projection matrices per bucket
-            mat4.invert(circleArray.invProjMatrix, posMatrix);
-            circleArray.viewportMatrix = this.collisionIndex.getViewportMatrix();
         }
 
         bucket.justReloaded = false;
     }
 
-    markUsedJustification(bucket: SymbolBucket, placedAnchor: TextAnchor, symbolInstance: SymbolInstance, orientation: number) {
+    storeCollisionData(bucketInstanceId: number, symbolIndex: number, collisionArrays: CollisionArrays, placedGlyphBoxes: PlacedBox, placedIconBoxes: PlacedBox, placedGlyphCircles: PlacedCircles): void {
+        if (collisionArrays.textBox || collisionArrays.iconBox) {
+            // Store the actually used collision box for debug draw
+            let boxArray: Map<number, {
+                text: number[];
+                icon: number[];
+            }>;
+
+            if (this.collisionBoxArrays.has(bucketInstanceId)) {
+                boxArray = this.collisionBoxArrays.get(bucketInstanceId);
+            } else {
+                boxArray = new Map<number, {
+                    text: number[];
+                    icon: number[];
+                }>();
+                this.collisionBoxArrays.set(bucketInstanceId, boxArray);
+            }
+            let realCollisionBox: {
+                text: number[];
+                icon: number[];
+            };
+
+            if (boxArray.has(symbolIndex)) {
+                realCollisionBox = boxArray.get(symbolIndex);
+            } else {
+                realCollisionBox = {
+                    text: null,
+                    icon: null
+                };
+                boxArray.set(symbolIndex, realCollisionBox);
+            }
+
+            if (collisionArrays.textBox) {
+                realCollisionBox.text = placedGlyphBoxes.box;
+            }
+            if (collisionArrays.iconBox) {
+                realCollisionBox.icon = placedIconBoxes.box;
+            }
+        }
+
+        if (placedGlyphCircles) {
+            let circleArray = this.collisionCircleArrays[bucketInstanceId];
+
+            // Group collision circles together by bucket. Circles can't be pushed forward for rendering yet as the symbol placement
+            // for a bucket is not guaranteed to be complete before the commit-function has been called
+            if (circleArray === undefined)
+                circleArray = this.collisionCircleArrays[bucketInstanceId] = [];
+
+            for (let i = 0; i < placedGlyphCircles.circles.length; i += 4) {
+                circleArray.push(placedGlyphCircles.circles[i + 0] - viewportPadding); // x
+                circleArray.push(placedGlyphCircles.circles[i + 1] - viewportPadding); // y
+                circleArray.push(placedGlyphCircles.circles[i + 2]);                   // radius
+                circleArray.push(placedGlyphCircles.collisionDetected ? 1 : 0);        // collisionDetected-flag
+            }
+        }
+    }
+
+    markUsedJustification(bucket: SymbolBucket, placedAnchor: TextAnchor, symbolInstance: SymbolInstance, orientation: number): void {
         const justifications = {
             'left': symbolInstance.leftJustifiedTextSymbolIndex,
             'center': symbolInstance.centerJustifiedTextSymbolIndex,
@@ -855,7 +927,7 @@ export class Placement {
         }
     }
 
-    markUsedOrientation(bucket: SymbolBucket, orientation: number, symbolInstance: SymbolInstance) {
+    markUsedOrientation(bucket: SymbolBucket, orientation: number, symbolInstance: SymbolInstance): void {
         const horizontal = (orientation === WritingMode.horizontal || orientation === WritingMode.horizontalOnly) ? orientation : 0;
         const vertical = orientation === WritingMode.vertical ? orientation : 0;
 
@@ -894,12 +966,11 @@ export class Placement {
             const prevOpacity = prevOpacities[crossTileID];
             if (prevOpacity) {
                 this.opacities[crossTileID] = new JointOpacityState(prevOpacity, increment, jointPlacement.text, jointPlacement.icon);
-                placementChanged = placementChanged ||
-                    jointPlacement.text !== prevOpacity.text.placed ||
-                    jointPlacement.icon !== prevOpacity.icon.placed;
+                placementChanged ||= jointPlacement.text !== prevOpacity.text.placed;
+                placementChanged ||= jointPlacement.icon !== prevOpacity.icon.placed;
             } else {
                 this.opacities[crossTileID] = new JointOpacityState(null, increment, jointPlacement.text, jointPlacement.icon, jointPlacement.skipFade);
-                placementChanged = placementChanged || jointPlacement.text || jointPlacement.icon;
+                placementChanged ||= jointPlacement.text || jointPlacement.icon;
             }
         }
 
@@ -910,7 +981,8 @@ export class Placement {
                 const jointOpacity = new JointOpacityState(prevOpacity, increment, false, false);
                 if (!jointOpacity.isHidden()) {
                     this.opacities[crossTileID] = jointOpacity;
-                    placementChanged = placementChanged || prevOpacity.text.placed || prevOpacity.icon.placed;
+                    placementChanged ||= prevOpacity.text.placed;
+                    placementChanged ||= prevOpacity.icon.placed;
                 }
             }
         }
@@ -939,19 +1011,19 @@ export class Placement {
         }
     }
 
-    updateLayerOpacities(styleLayer: StyleLayer, tiles: Array<Tile>) {
+    updateLayerOpacities(styleLayer: StyleLayer, tiles: Tile[]): void {
         const seenCrossTileIDs = {};
         for (const tile of tiles) {
             const symbolBucket = tile.getBucket(styleLayer) as SymbolBucket;
             if (symbolBucket && tile.latestFeatureIndex && styleLayer.id === symbolBucket.layerIds[0]) {
-                this.updateBucketOpacities(symbolBucket, seenCrossTileIDs, tile.collisionBoxArray);
+                this.updateBucketOpacities(symbolBucket, tile.tileID, seenCrossTileIDs, tile.collisionBoxArray);
             }
         }
     }
 
-    updateBucketOpacities(bucket: SymbolBucket, seenCrossTileIDs: {
+    updateBucketOpacities(bucket: SymbolBucket, tileID: OverscaledTileID, seenCrossTileIDs: {
         [k in string | number]: boolean;
-    }, collisionBoxArray?: CollisionBoxArray | null) {
+    }, collisionBoxArray?: CollisionBoxArray | null): void {
         if (bucket.hasTextData()) {
             bucket.text.opacityVertexArray.clear();
             bucket.text.hasVisibleVertices = false;
@@ -985,12 +1057,14 @@ export class Placement {
             bucket.deserializeCollisionBoxes(collisionBoxArray);
         }
 
-        const addOpacities = (iconOrText, numVertices: number, opacity: number) => {
+        const addOpacities = (iconOrText: SymbolBuffers, numVertices: number, opacity: number) => {
             for (let i = 0; i < numVertices / 4; i++) {
                 iconOrText.opacityVertexArray.emplaceBack(opacity);
             }
-            iconOrText.hasVisibleVertices = iconOrText.hasVisibleVertices || (opacity !== PACKED_HIDDEN_OPACITY);
+            iconOrText.hasVisibleVertices ||= (opacity !== PACKED_HIDDEN_OPACITY);
         };
+
+        const boxArrays = this.collisionBoxArrays.get(bucket.bucketInstanceId);
 
         for (let s = 0; s < bucket.symbolInstances.length; s++) {
             const symbolInstance = bucket.symbolInstances.get(s);
@@ -1034,15 +1108,16 @@ export class Placement {
                 // symbol instances appropriately so that symbols from buckets that have yet to be placed
                 // offset appropriately.
                 const symbolHidden = opacityState.text.isHidden();
-                [
+                const textSymbolIndexes = [
                     symbolInstance.rightJustifiedTextSymbolIndex,
                     symbolInstance.centerJustifiedTextSymbolIndex,
                     symbolInstance.leftJustifiedTextSymbolIndex
-                ].forEach(index => {
+                ];
+                for (const index of textSymbolIndexes) {
                     if (index >= 0) {
                         bucket.text.placedSymbolArray.get(index).hidden = symbolHidden || horizontalHidden ? 1 : 0;
                     }
-                });
+                }
 
                 if (symbolInstance.verticalPlacedTextSymbolIndex >= 0) {
                     bucket.text.placedSymbolArray.get(symbolInstance.verticalPlacedTextSymbolIndex).hidden = symbolHidden || verticalHidden ? 1 : 0;
@@ -1080,6 +1155,11 @@ export class Placement {
                 }
             }
 
+            const realBoxes = (boxArrays?.has(s)) ? boxArrays.get(s) : {
+                text: null,
+                icon: null
+            };
+
             if (bucket.hasIconCollisionBoxData() || bucket.hasTextCollisionBoxData()) {
                 const collisionArrays = bucket.collisionArrays[s];
                 if (collisionArrays) {
@@ -1099,7 +1179,7 @@ export class Placement {
                                     variableOffset.textOffset,
                                     variableOffset.textBoxScale);
                                 if (rotateWithMap) {
-                                    shift._rotate(pitchWithMap ? this.transform.angle : -this.transform.angle);
+                                    shift._rotate(pitchWithMap ? -this.transform.bearingInRadians : this.transform.bearingInRadians);
                                 }
                             } else {
                                 // No offset -> this symbol hasn't been placed since coming on-screen
@@ -1109,24 +1189,28 @@ export class Placement {
                             }
                         }
 
-                        if (collisionArrays.textBox) {
-                            updateCollisionVertices(bucket.textCollisionBox.collisionVertexArray, opacityState.text.placed, !used || horizontalHidden, shift.x, shift.y);
-                        }
-                        if (collisionArrays.verticalTextBox) {
-                            updateCollisionVertices(bucket.textCollisionBox.collisionVertexArray, opacityState.text.placed, !used || verticalHidden, shift.x, shift.y);
+                        if (collisionArrays.textBox || collisionArrays.verticalTextBox) {
+                            let hidden: boolean;
+                            if (collisionArrays.textBox) {
+                                hidden = horizontalHidden;
+                            }
+                            if (collisionArrays.verticalTextBox) {
+                                hidden = verticalHidden;
+                            }
+                            updateCollisionVertices(bucket.textCollisionBox.collisionVertexArray, opacityState.text.placed, !used || hidden, realBoxes.text, shift.x, shift.y);
                         }
                     }
 
-                    const verticalIconUsed = Boolean(!verticalHidden && collisionArrays.verticalIconBox);
-
-                    if (collisionArrays.iconBox) {
-                        updateCollisionVertices(bucket.iconCollisionBox.collisionVertexArray, opacityState.icon.placed, verticalIconUsed,
-                            hasIconTextFit ? shift.x : 0,
-                            hasIconTextFit ? shift.y : 0);
-                    }
-
-                    if (collisionArrays.verticalIconBox) {
-                        updateCollisionVertices(bucket.iconCollisionBox.collisionVertexArray, opacityState.icon.placed, !verticalIconUsed,
+                    if (collisionArrays.iconBox || collisionArrays.verticalIconBox) {
+                        const verticalIconUsed = Boolean(!verticalHidden && collisionArrays.verticalIconBox);
+                        let hidden: boolean;
+                        if (collisionArrays.iconBox) {
+                            hidden = verticalIconUsed;
+                        }
+                        if (collisionArrays.verticalIconBox) {
+                            hidden = !verticalIconUsed;
+                        }
+                        updateCollisionVertices(bucket.iconCollisionBox.collisionVertexArray, opacityState.icon.placed, hidden, realBoxes.icon,
                             hasIconTextFit ? shift.x : 0,
                             hasIconTextFit ? shift.y : 0);
                     }
@@ -1134,7 +1218,7 @@ export class Placement {
             }
         }
 
-        bucket.sortFeatures(this.transform.angle);
+        bucket.sortFeatures(-this.transform.bearingInRadians);
         if (this.retainedQueryData[bucket.bucketInstanceId]) {
             this.retainedQueryData[bucket.bucketInstanceId].featureSortOrder = bucket.featureSortOrder;
         }
@@ -1157,23 +1241,18 @@ export class Placement {
 
         // Push generated collision circles to the bucket for debug rendering
         if (bucket.bucketInstanceId in this.collisionCircleArrays) {
-            const instance = this.collisionCircleArrays[bucket.bucketInstanceId];
-
-            bucket.placementInvProjMatrix = instance.invProjMatrix;
-            bucket.placementViewportMatrix = instance.viewportMatrix;
-            bucket.collisionCircleArray = instance.circles;
-
+            bucket.collisionCircleArray = this.collisionCircleArrays[bucket.bucketInstanceId];
             delete this.collisionCircleArrays[bucket.bucketInstanceId];
         }
     }
 
-    symbolFadeChange(now: number) {
+    symbolFadeChange(now: number): number {
         return this.fadeDuration === 0 ?
             1 :
             ((now - this.commitTime) / this.fadeDuration + this.prevZoomAdjustment);
     }
 
-    zoomAdjustment(zoom: number) {
+    zoomAdjustment(zoom: number): number {
         // When zooming out quickly, labels can overlap each other. This
         // adjustment is used to reduce the interval between placement calculations
         // and to reduce the fade duration when zooming out quickly. Discovering the
@@ -1181,12 +1260,12 @@ export class Placement {
         return Math.max(0, (this.transform.zoom - zoom) / 1.5);
     }
 
-    hasTransitions(now: number) {
+    hasTransitions(now: number): boolean {
         return this.stale ||
             now - this.lastPlacementChangeTime < this.fadeDuration;
     }
 
-    stillRecent(now: number, zoom: number) {
+    stillRecent(now: number, zoom: number): boolean {
         // The adjustment makes placement more frequent when zooming.
         // This condition applies the adjustment only after the map has
         // stopped zooming. This avoids adding extra jank while zooming.
@@ -1198,16 +1277,25 @@ export class Placement {
         return this.commitTime + this.fadeDuration * durationAdjustment > now;
     }
 
-    setStale() {
+    setStale(): void {
         this.stale = true;
     }
 }
 
-function updateCollisionVertices(collisionVertexArray: CollisionVertexArray, placed: boolean, notUsed: boolean | number, shiftX?: number, shiftY?: number) {
-    collisionVertexArray.emplaceBack(placed ? 1 : 0, notUsed ? 1 : 0, shiftX || 0, shiftY || 0);
-    collisionVertexArray.emplaceBack(placed ? 1 : 0, notUsed ? 1 : 0, shiftX || 0, shiftY || 0);
-    collisionVertexArray.emplaceBack(placed ? 1 : 0, notUsed ? 1 : 0, shiftX || 0, shiftY || 0);
-    collisionVertexArray.emplaceBack(placed ? 1 : 0, notUsed ? 1 : 0, shiftX || 0, shiftY || 0);
+function updateCollisionVertices(collisionVertexArray: CollisionVertexArray, placed: boolean, notUsed: boolean | number, realBox: number[], shiftX?: number, shiftY?: number) {
+    if (!realBox || realBox.length === 0) {
+        realBox = [0, 0, 0, 0];
+    }
+
+    const tlX = realBox[0] - viewportPadding;
+    const tlY = realBox[1] - viewportPadding;
+    const brX = realBox[2] - viewportPadding;
+    const brY = realBox[3] - viewportPadding;
+
+    collisionVertexArray.emplaceBack(placed ? 1 : 0, notUsed ? 1 : 0, shiftX || 0, shiftY || 0, tlX, tlY);
+    collisionVertexArray.emplaceBack(placed ? 1 : 0, notUsed ? 1 : 0, shiftX || 0, shiftY || 0, brX, tlY);
+    collisionVertexArray.emplaceBack(placed ? 1 : 0, notUsed ? 1 : 0, shiftX || 0, shiftY || 0, brX, brY);
+    collisionVertexArray.emplaceBack(placed ? 1 : 0, notUsed ? 1 : 0, shiftX || 0, shiftY || 0, tlX, brY);
 }
 
 // All four vertices for a glyph will have the same opacity state

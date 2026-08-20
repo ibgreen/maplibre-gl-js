@@ -1,13 +1,13 @@
-import {DOM} from '../../util/dom';
+import {DOM} from '../../util/dom.ts';
 
-import type {Map} from '../map';
-import type {ControlPosition, IControl} from './control';
-import type {MapDataEvent} from '../events';
+import type {Map} from '../map.ts';
+import type {ControlPosition, IControl} from './control.ts';
+import type {MapSourceDataEvent, MapStyleDataEvent, MapTerrainEvent} from '../events.ts';
 import type {StyleSpecification} from '@maplibre/maplibre-gl-style-spec';
 /**
- * The {@link AttributionControl} options
+ * The {@link AttributionControl} options object
  */
-type AttributionOptions = {
+export type AttributionControlOptions = {
     /**
      * If `true`, the attribution control will always collapse when moving the map. If `false`,
      * force the expanded attribution control. The default is a responsive attribution that collapses when the user moves the map on maps less than 640 pixels wide.
@@ -17,7 +17,12 @@ type AttributionOptions = {
     /**
      * Attributions to show in addition to any other attributions.
      */
-    customAttribution?: string | Array<string>;
+    customAttribution?: string | string[];
+};
+
+export const defaultAttributionControlOptions: AttributionControlOptions = {
+    compact: true,
+    customAttribution: '<a href="https://maplibre.org/" target="_blank">MapLibre</a>'
 };
 
 /**
@@ -25,16 +30,17 @@ type AttributionOptions = {
  * @group Markers and Controls
  * @example
  * ```ts
- * let map = new maplibregl.Map({attributionControl: false})
- *     .addControl(new maplibregl.AttributionControl({
+ * let map = new Map({attributionControl: false})
+ *     .addControl(new AttributionControl({
  *         compact: true
  *     }));
  * ```
+ * @see [Change the default position for attribution](https://maplibre.org/maplibre-gl-js/docs/examples/change-the-default-position-for-attribution/)
  */
 export class AttributionControl implements IControl {
-    options: AttributionOptions;
+    options: AttributionControlOptions;
     _map: Map;
-    _compact: boolean;
+    _compact: boolean | undefined;
     _container: HTMLElement;
     _innerContainer: HTMLElement;
     _compactButton: HTMLElement;
@@ -46,7 +52,7 @@ export class AttributionControl implements IControl {
     /**
      * @param options - the attribution options
      */
-    constructor(options: AttributionOptions = {}) {
+    constructor(options: AttributionControlOptions = defaultAttributionControlOptions) {
         this.options = options;
     }
 
@@ -55,9 +61,9 @@ export class AttributionControl implements IControl {
     }
 
     /** {@inheritDoc IControl.onAdd} */
-    onAdd(map: Map) {
+    onAdd(map: Map): HTMLElement {
         this._map = map;
-        this._compact = this.options && this.options.compact;
+        this._compact = this.options.compact;
         this._container = DOM.create('details', 'maplibregl-ctrl maplibregl-ctrl-attrib');
         this._compactButton = DOM.create('summary', 'maplibregl-ctrl-attrib-button', this._container);
         this._compactButton.addEventListener('click', this._toggleAttribution);
@@ -77,8 +83,8 @@ export class AttributionControl implements IControl {
     }
 
     /** {@inheritDoc IControl.onRemove} */
-    onRemove() {
-        DOM.remove(this._container);
+    onRemove(): void {
+        this._container.remove();
 
         this._map.off('styledata', this._updateData);
         this._map.off('sourcedata', this._updateData);
@@ -91,13 +97,13 @@ export class AttributionControl implements IControl {
         this._attribHTML = undefined;
     }
 
-    _setElementTitle(element: HTMLElement, title: string) {
+    _setElementTitle(element: HTMLElement, title: 'ToggleAttribution' | 'MapFeedback'): void {
         const str = this._map._getUIString(`AttributionControl.${title}`);
         element.title = str;
         element.setAttribute('aria-label', str);
     }
 
-    _toggleAttribution = () => {
+    _toggleAttribution = (): void => {
         if (this._container.classList.contains('maplibregl-compact')) {
             if (this._container.classList.contains('maplibregl-compact-show')) {
                 this._container.setAttribute('open', '');
@@ -109,15 +115,15 @@ export class AttributionControl implements IControl {
         }
     };
 
-    _updateData = (e: MapDataEvent) => {
-        if (e && (e.sourceDataType === 'metadata' || e.sourceDataType === 'visibility' || e.dataType === 'style' || e.type === 'terrain')) {
+    _updateData = (e: MapSourceDataEvent | MapStyleDataEvent | MapTerrainEvent): void => {
+        if (e && (e.type === 'terrain' || e.dataType === 'style' || (e.dataType === 'source' && (e.sourceDataType === 'metadata' || e.sourceDataType === 'visibility')))) {
             this._updateAttributions();
         }
     };
 
-    _updateAttributions() {
+    _updateAttributions(): void {
         if (!this._map.style) return;
-        let attributions: Array<string> = [];
+        let attributions: string[] = [];
         if (this.options.customAttribution) {
             if (Array.isArray(this.options.customAttribution)) {
                 attributions = attributions.concat(
@@ -137,12 +143,12 @@ export class AttributionControl implements IControl {
             this.styleId = stylesheet.id;
         }
 
-        const sourceCaches = this._map.style.sourceCaches;
-        for (const id in sourceCaches) {
-            const sourceCache = sourceCaches[id];
-            if (sourceCache.used || sourceCache.usedForTerrain) {
-                const source = sourceCache.getSource();
-                if (source.attribution && attributions.indexOf(source.attribution) < 0) {
+        const tileManagers = this._map.style.tileManagers;
+        for (const id in tileManagers) {
+            const tileManager = tileManagers[id];
+            if (tileManager.used || tileManager.usedForTerrain) {
+                const source = tileManager.getSource();
+                if (source.attribution && !attributions.includes(source.attribution)) {
                     attributions.push(source.attribution);
                 }
             }
@@ -156,7 +162,7 @@ export class AttributionControl implements IControl {
         attributions.sort((a, b) => a.length - b.length);
         attributions = attributions.filter((attrib, i) => {
             for (let j = i + 1; j < attributions.length; j++) {
-                if (attributions[j].indexOf(attrib) >= 0) { return false; }
+                if (attributions[j].includes(attrib)) { return false; }
             }
             return true;
         });
@@ -168,7 +174,7 @@ export class AttributionControl implements IControl {
         this._attribHTML = attribHTML;
 
         if (attributions.length) {
-            this._innerContainer.innerHTML = attribHTML;
+            this._innerContainer.innerHTML = DOM.sanitize(attribHTML);
             this._container.classList.remove('maplibregl-attrib-empty');
         } else {
             this._container.classList.add('maplibregl-attrib-empty');
@@ -178,7 +184,7 @@ export class AttributionControl implements IControl {
         this._editLink = null;
     }
 
-    _updateCompact = () => {
+    _updateCompact = (): void => {
         if (this._map.getCanvasContainer().offsetWidth <= 640 || this._compact) {
             if (this._compact === false) {
                 this._container.setAttribute('open', '');
@@ -194,7 +200,7 @@ export class AttributionControl implements IControl {
         }
     };
 
-    _updateCompactMinimize = () => {
+    _updateCompactMinimize = (): void => {
         if (this._container.classList.contains('maplibregl-compact')) {
             if (this._container.classList.contains('maplibregl-compact-show')) {
                 this._container.classList.remove('maplibregl-compact-show');

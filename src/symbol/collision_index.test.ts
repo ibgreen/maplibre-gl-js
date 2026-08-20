@@ -1,18 +1,18 @@
-import {CollisionIndex} from './collision_index';
-import {mat4} from 'gl-matrix';
-
-import {Transform} from '../geo/transform';
+import {vi, describe, test, expect} from 'vitest';
+import {CollisionIndex} from './collision_index.ts';
+import {MercatorTransform} from '../geo/projection/mercator_transform.ts';
+import {CanonicalTileID, UnwrappedTileID} from '../tile/tile_id.ts';
+import {createIdentityMat4f64} from '../util/util.ts';
 
 describe('CollisionIndex', () => {
-
     test('floating point precision', () => {
-        const posMatrix = mat4.create();
         const x = 100000.123456, y = 0;
-        const transform = new Transform(0, 22, 0, 60, true);
+        const transform = new MercatorTransform({minZoom: 0, maxZoom: 22, minPitch: 0, maxPitch: 60, renderWorldCopies: true});
         transform.resize(200, 200);
+        const tile = new UnwrappedTileID(0, new CanonicalTileID(0, 0, 0));
+        vi.spyOn(transform, 'calculatePosMatrix').mockReturnValue(createIdentityMat4f64());
 
         const ci = new CollisionIndex(transform);
-        expect(ci.projectAndGetPerspectiveRatio(posMatrix, x, y).point.x).toBeCloseTo(10000212.3456, 10);
+        expect(ci.projectAndGetPerspectiveRatio(x, y, tile, null).x).toBeCloseTo(10000212.3456, 10);
     });
-
 });

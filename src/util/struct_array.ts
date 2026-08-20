@@ -1,12 +1,18 @@
 // Note: all "sizes" are measured in bytes
 
-import type {Transferable} from '../types/transferable';
-
 /**
  * @internal
  * A view type size
  */
-const viewTypes = {
+const viewTypes: {
+    Int8: Int8ArrayConstructor;
+    Uint8: Uint8ArrayConstructor;
+    Int16: Int16ArrayConstructor;
+    Uint16: Uint16ArrayConstructor;
+    Int32: Int32ArrayConstructor;
+    Uint32: Uint32ArrayConstructor;
+    Float32: Float32ArrayConstructor;
+} = {
     'Int8': Int8Array,
     'Uint8': Uint8Array,
     'Int16': Int16Array,
@@ -51,7 +57,7 @@ const RESIZE_MULTIPLIER = 5;
 
 /**
  * @internal
- * A struct array memeber
+ * A struct array member
  */
 export type StructArrayMember = {
     name: string;
@@ -61,13 +67,13 @@ export type StructArrayMember = {
 };
 
 export type StructArrayLayout = {
-    members: Array<StructArrayMember>;
+    members: StructArrayMember[];
     size: number;
     alignment: number;
 };
 
 /**
- * An array that can be desialized
+ * An array that can be deserialized
  */
 export type SerializedStructArray = {
     length: number;
@@ -90,7 +96,7 @@ export type SerializedStructArray = {
  * we implement a more specific subclass that inherits from one of the
  * StructArrayLayouts and adds a `get(i): T` accessor that returns a structured
  * object whose properties are proxies into the underlying memory space for the
- * i-th element.  This affords the convience of working with (seemingly) plain
+ * i-th element.  This affords the convenience of working with (seemingly) plain
  * Javascript objects without the overhead of serializing/deserializing them
  * into ArrayBuffers for efficient web worker transfer.
  */
@@ -102,10 +108,10 @@ abstract class StructArray {
     uint8: Uint8Array;
 
     // The following properties are defined on the prototype.
-    members: Array<StructArrayMember>;
+    members: StructArrayMember[];
     bytesPerElement: number;
-    abstract emplaceBack(...v: number[]);
-    abstract emplace(i: number, ...v: number[]);
+    abstract emplaceBack(...v: number[]): number;
+    abstract emplace(i: number, ...v: number[]): number;
 
     constructor() {
         this.isTransferred = false;
@@ -118,7 +124,7 @@ abstract class StructArray {
      * metadata needed to reconstruct the StructArray base class during
      * deserialization.
      */
-    static serialize(array: StructArray, transferables?: Array<Transferable>): SerializedStructArray {
+    static serialize(array: StructArray, transferables?: Transferable[]): SerializedStructArray {
 
         array._trim();
 
@@ -133,8 +139,8 @@ abstract class StructArray {
         };
     }
 
-    static deserialize(input: SerializedStructArray) {
-        const structArray = Object.create(this.prototype);
+    static deserialize<T extends StructArray>(this: {prototype: T} & (new () => T), input: SerializedStructArray): T {
+        const structArray: T = Object.create(this.prototype);
         structArray.arrayBuffer = input.arrayBuffer;
         structArray.length = input.length;
         structArray.capacity = input.arrayBuffer.byteLength / structArray.bytesPerElement;
@@ -145,7 +151,7 @@ abstract class StructArray {
     /**
      * Resize the array to discard unused capacity.
      */
-    _trim() {
+    _trim(): void {
         if (this.length !== this.capacity) {
             this.capacity = this.length;
             this.arrayBuffer = this.arrayBuffer.slice(0, this.length * this.bytesPerElement);
@@ -154,9 +160,9 @@ abstract class StructArray {
     }
 
     /**
-     * Resets the length of the array to 0 without de-allocating capcacity.
+     * Resets the length of the array to 0 without de-allocating capacity.
      */
-    clear() {
+    clear(): void {
         this.length = 0;
     }
 
@@ -166,7 +172,7 @@ abstract class StructArray {
      * If `n` is less than the current length then the array will be reduced to the first `n` elements.
      * @param n - The new size of the array.
      */
-    resize(n: number) {
+    resize(n: number): void {
         this.reserve(n);
         this.length = n;
     }
@@ -176,7 +182,7 @@ abstract class StructArray {
      * be done once, ahead of time.
      * @param n - The expected size of the array.
      */
-    reserve(n: number) {
+    reserve(n: number): void {
         if (n > this.capacity) {
             this.capacity = Math.max(n, Math.floor(this.capacity * RESIZE_MULTIPLIER), DEFAULT_CAPACITY);
             this.arrayBuffer = new ArrayBuffer(this.capacity * this.bytesPerElement);
@@ -190,15 +196,23 @@ abstract class StructArray {
     /**
      * Create TypedArray views for the current ArrayBuffer.
      */
-    _refreshViews() {
+    _refreshViews(): void {
         throw new Error('_refreshViews() must be implemented by each concrete StructArray layout');
+    }
+
+    /**
+     * Replace the buffer with an empty one so typed views release the original ArrayBuffer for GC.
+     */
+    freeBufferAfterUpload(): void {
+        this.arrayBuffer = new ArrayBuffer(0);
+        this._refreshViews();
     }
 }
 
 /**
  * Given a list of member fields, create a full StructArrayLayout, in
  * particular calculating the correct byte offset for each field.  This data
- * is used at build time to generate StructArrayLayout_*#emplaceBack() and
+ * is used at build time to generate StructArrayLayout_*.emplaceBack() and
  * other accessors, and at runtime for binding vertex buffer attributes.
  */
 function createLayout(

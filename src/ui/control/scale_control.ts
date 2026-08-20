@@ -1,8 +1,7 @@
-import {DOM} from '../../util/dom';
-import {extend} from '../../util/util';
+import {DOM} from '../../util/dom.ts';
 
-import type {Map} from '../map';
-import type {ControlPosition, IControl} from './control';
+import type {Map} from '../map.ts';
+import type {ControlPosition, IControl} from './control.ts';
 
 /**
  * The unit type for length to use for the {@link ScaleControl}
@@ -12,7 +11,7 @@ export type Unit = 'imperial' | 'metric' | 'nautical';
 /**
  * The {@link ScaleControl} options object
  */
-type ScaleOptions = {
+export type ScaleControlOptions = {
     /**
      * The maximum length of the scale control in pixels.
      * @defaultValue 100
@@ -25,7 +24,7 @@ type ScaleOptions = {
     unit?: Unit;
 };
 
-const defaultOptions: ScaleOptions = {
+const defaultOptions: ScaleControlOptions = {
     maxWidth: 100,
     unit: 'metric'
 };
@@ -37,7 +36,7 @@ const defaultOptions: ScaleOptions = {
  *
  * @example
  * ```ts
- * let scale = new maplibregl.ScaleControl({
+ * let scale = new ScaleControl({
  *     maxWidth: 80,
  *     unit: 'imperial'
  * });
@@ -49,22 +48,25 @@ const defaultOptions: ScaleOptions = {
 export class ScaleControl implements IControl {
     _map: Map;
     _container: HTMLElement;
-    options: ScaleOptions;
+    options: ScaleControlOptions;
 
-    constructor(options: ScaleOptions) {
-        this.options = extend({}, defaultOptions, options);
+    /**
+     * @param options - the control's options
+     */
+    constructor(options?: ScaleControlOptions) {
+        this.options = {...defaultOptions, ...options};
     }
 
     getDefaultPosition(): ControlPosition {
         return 'bottom-left';
     }
 
-    _onMove = () => {
+    _onMove = (): void => {
         updateScale(this._map, this._container, this.options);
     };
 
     /** {@inheritDoc IControl.onAdd} */
-    onAdd(map: Map) {
+    onAdd(map: Map): HTMLElement {
         this._map = map;
         this._container = DOM.create('div', 'maplibregl-ctrl maplibregl-ctrl-scale', map.getContainer());
 
@@ -75,8 +77,8 @@ export class ScaleControl implements IControl {
     }
 
     /** {@inheritDoc IControl.onRemove} */
-    onRemove() {
-        DOM.remove(this._container);
+    onRemove(): void {
+        this._container.remove();
         this._map.off('move', this._onMove);
         this._map = undefined;
     }
@@ -86,27 +88,32 @@ export class ScaleControl implements IControl {
      *
      * @param unit - Unit of the distance (`'imperial'`, `'metric'` or `'nautical'`).
      */
-    setUnit = (unit: Unit) => {
+    setUnit = (unit: Unit): void => {
         this.options.unit = unit;
         updateScale(this._map, this._container, this.options);
     };
 }
 
-function updateScale(map, container, options) {
+function updateScale(map: Map, container: HTMLElement, options: ScaleControlOptions): void {
     // A horizontal scale is imagined to be present at center of the map
     // container with maximum length (Default) as 100px.
     // Using spherical law of cosines approximation, the real distance is
     // found between the two coordinates.
-    const maxWidth = options && options.maxWidth || 100;
-
+    // Minimum maxWidth is calculated for the scale box.
+    const optWidth = options?.maxWidth || 100;
     const y = map._container.clientHeight / 2;
-    const left = map.unproject([0, y]);
-    const right = map.unproject([maxWidth, y]);
+    const x = map._container.clientWidth / 2;
+    const left = map.unproject([x - optWidth / 2, y]);
+    const right = map.unproject([x + optWidth / 2, y]);
+
+    const globeWidth = Math.round(map.project(right).x - map.project(left).x);
+    const maxWidth = Math.min(optWidth, globeWidth, map._container.clientWidth);
+
     const maxMeters = left.distanceTo(right);
     // The real distance corresponding to 100px scale length is rounded off to
     // near pretty number and the scale length for the same is found out.
     // Default unit of the scale is based on User's locale.
-    if (options && options.unit === 'imperial') {
+    if (options?.unit === 'imperial') {
         const maxFeet = 3.2808 * maxMeters;
         if (maxFeet > 5280) {
             const maxMiles = maxFeet / 5280;
@@ -114,7 +121,7 @@ function updateScale(map, container, options) {
         } else {
             setScale(container, maxWidth, maxFeet, map._getUIString('ScaleControl.Feet'));
         }
-    } else if (options && options.unit === 'nautical') {
+    } else if (options?.unit === 'nautical') {
         const maxNauticals = maxMeters / 1852;
         setScale(container, maxWidth, maxNauticals, map._getUIString('ScaleControl.NauticalMiles'));
     } else if (maxMeters >= 1000) {
@@ -124,7 +131,7 @@ function updateScale(map, container, options) {
     }
 }
 
-function setScale(container, maxWidth, maxDistance, unit) {
+function setScale(container: HTMLElement, maxWidth: number, maxDistance: number, unit: string): void {
     const distance = getRoundNum(maxDistance);
     const ratio = distance / maxDistance;
     container.style.width = `${maxWidth * ratio}px`;

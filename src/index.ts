@@ -1,237 +1,427 @@
-import packageJSON from '../package.json' assert {type: 'json'};
-import {Map} from './ui/map';
-import {NavigationControl} from './ui/control/navigation_control';
-import {GeolocateControl} from './ui/control/geolocate_control';
-import {AttributionControl} from './ui/control/attribution_control';
-import {LogoControl} from './ui/control/logo_control';
-import {ScaleControl} from './ui/control/scale_control';
-import {FullscreenControl} from './ui/control/fullscreen_control';
-import {TerrainControl} from './ui/control/terrain_control';
-import {Popup} from './ui/popup';
-import {Marker} from './ui/marker';
-import {Style} from './style/style';
-import {LngLat} from './geo/lng_lat';
-import {LngLatBounds} from './geo/lng_lat_bounds';
+import packageJSON from '../package.json' with {type: 'json'};
+import {Map, type MapOptions, type MissingStyleImageResolver, type StyleImageSource, type WebGLContextAttributesWithType} from './ui/map.ts';
+import {NavigationControl, type NavigationControlOptions} from './ui/control/navigation_control.ts';
+import {GeolocateControl, GeolocateEvent, GeolocatePositionEvent, GeolocateErrorEvent, type GeolocateControlEventType, type GeolocateControlOptions} from './ui/control/geolocate_control.ts';
+import {AttributionControl, type AttributionControlOptions} from './ui/control/attribution_control.ts';
+import {LogoControl, type LogoControlOptions} from './ui/control/logo_control.ts';
+import {ScaleControl, type ScaleControlOptions, type Unit} from './ui/control/scale_control.ts';
+import {FullscreenControl, FullscreenEvent, type FullscreenControlEventType, type FullscreenControlOptions} from './ui/control/fullscreen_control.ts';
+import {TerrainControl} from './ui/control/terrain_control.ts';
+import {GlobeControl} from './ui/control/globe_control.ts';
+import {type Offset, Popup, PopupEvent, type PopupEventType, type PopupOptions} from './ui/popup.ts';
+import {type Alignment, Marker, MarkerDragEvent, MarkerClickEvent, type MarkerEventType, type MarkerOptions} from './ui/marker.ts';
+import {type AddLayerObject, type FeatureIdentifier, Style, type StyleOptions, type StyleSetterOptions, type StyleSwapOptions, type TransformStyleFunction} from './style/style.ts';
+import {LngLat, type LngLatLike} from './geo/lng_lat.ts';
+import {LngLatBounds, type LngLatBoundsLike} from './geo/lng_lat_bounds.ts';
 import Point from '@mapbox/point-geometry';
-import {MercatorCoordinate} from './geo/mercator_coordinate';
-import {Evented} from './util/evented';
-import {AddProtocolAction, config} from './util/config';
-import {Debug} from './util/debug';
-import {isSafari} from './util/util';
-import {rtlMainThreadPluginFactory} from './source/rtl_text_plugin_main_thread';
-import {WorkerPool} from './util/worker_pool';
-import {prewarm, clearPrewarmedResources} from './util/global_worker_pool';
-import {PerformanceUtils} from './util/performance';
-import {AJAXError} from './util/ajax';
-import {GeoJSONSource} from './source/geojson_source';
-import {CanvasSource} from './source/canvas_source';
-import {ImageSource} from './source/image_source';
-import {RasterDEMTileSource} from './source/raster_dem_tile_source';
-import {RasterTileSource} from './source/raster_tile_source';
-import {VectorTileSource} from './source/vector_tile_source';
-import {VideoSource} from './source/video_source';
-import {addSourceType, type SourceClass} from './source/source';
+import {MercatorCoordinate} from './geo/mercator_coordinate.ts';
+import {Evented, ErrorEvent, Event, type ErrorEventType, type EventedParentData, type EventTypeMap, type Listener} from './util/evented.ts';
+import {type AddProtocolAction, config} from './util/config.ts';
+import {rtlMainThreadPluginFactory} from './source/rtl_text_plugin_main_thread.ts';
+import {now, setNow, restoreNow, isTimeFrozen} from './util/time_control.ts';
+import {WorkerPool} from './util/worker_pool.ts';
+import {prewarm, clearPrewarmedResources} from './util/global_worker_pool.ts';
+import {AJAXError, type ExpiryData, type GetResourceResponse, type RequestParameters} from './util/ajax.ts';
+import {GeoJSONSource, type GetClusterOptions, type SetClusterOptions} from './source/geojson_source.ts';
+import {CanvasSource, type CanvasSourceSpecification} from './source/canvas_source.ts';
+import {type CanonicalTileRange, type Coordinates, type ImageSourceImage, ImageSource, type UpdateImageOptions} from './source/image_source.ts';
+import {RasterDEMTileSource} from './source/raster_dem_tile_source.ts';
+import {RasterTileSource} from './source/raster_tile_source.ts';
+import {VectorTileSource, type LoadTileResult} from './source/vector_tile_source.ts';
+import {VideoSource} from './source/video_source.ts';
+import {type Source, type SourceClass, addSourceType} from './source/source.ts';
+import {addProtocol, removeProtocol} from './source/protocol_crud.ts';
+import {type Dispatcher, getGlobalDispatcher} from './util/dispatcher.ts';
+import {EdgeInsets, type PaddingOptions} from './geo/edge_insets.ts';
+import {MapTerrainEvent, MapStyleImageMissingEvent, MapStyleDataEvent, MapStyleLoadEvent, MapSourceDataEvent, MapBoxZoomEvent, MapLibreEvent, MapMovementEvent, type MapLayerTouchEvent, type MapLayerMouseEvent, type MapLayerEventType, type MapEventType, MapContextEvent, MapWheelEvent, MapTouchEvent, MapMouseEvent, type MapSourceDataType, type SourceEventType, MapProjectionEvent} from './ui/events.ts';
+import {BoxZoomHandler, type BoxZoomEndHandler, type BoxZoomHandlerOptions} from './ui/handler/box_zoom.ts';
+import {DragRotateHandler} from './ui/handler/shim/drag_rotate.ts';
+import {DragPanHandler, type DragPanOptions} from './ui/handler/shim/drag_pan.ts';
+import {ScrollZoomHandler} from './ui/handler/scroll_zoom.ts';
+import {TwoFingersTouchZoomRotateHandler} from './ui/handler/shim/two_fingers_touch.ts';
+import {Hash} from './ui/hash.ts';
+import {CooperativeGesturesHandler, type GestureOptions} from './ui/handler/cooperative_gestures.ts';
+import {DoubleClickZoomHandler} from './ui/handler/shim/dblclick_zoom.ts';
+import {KeyboardHandler} from './ui/handler/keyboard.ts';
+import {TwoFingersTouchPitchHandler, TwoFingersTouchRotateHandler, TwoFingersTouchZoomHandler, type AroundCenterOptions} from './ui/handler/two_fingers_touch.ts';
+import {MessageType, type ActorMessage, type RequestResponseMessageMap} from './util/actor_messages.ts';
+import {createTileMesh, type CreateTileMeshOptions, type IndicesType, type TileMesh} from './util/create_tile_mesh.ts';
+import {GPUInitializationError} from './util/gpu_initialization_error.ts';
+import {EXTENT} from './data/extent.ts';
+
+import type {ControlPosition, IControl} from './ui/control/control.ts';
+import type {CustomRenderMethod, CustomLayerInterface, CustomRenderMethodInput, CustomLayerProjectionDataParams, UnwrappedTileIDLiteral} from './style/style_layer/custom_style_layer.ts';
+import type {AnimationOptions, CameraForBoundsOptions, CameraOptions, CameraUpdateTransformFunction, CenterZoomBearing, EaseToOptions, FitBoundsOptions, FlyToOptions, JumpToOptions, PointLike} from './ui/camera.ts';
+import type {DistributiveKeys, DistributiveOmit, GeoJSONFeature, MapGeoJSONFeature} from './util/vectortile_to_geojson.ts';
+import type {Handler, HandlerResult} from './ui/handler_manager.ts';
+import type {Complete, Mat4f32, Mat4f64, RequireAtLeastOne, Subscription} from './util/util.ts';
+import type {CalculateTileZoomFunction, CoveringTilesOptions} from './geo/projection/covering_tiles.ts';
+import type {TransformConstrainFunction} from './geo/transform_interface.ts';
+import type {StyleImage, StyleImageData, StyleImageInterface, StyleImageMetadata, StyleImageWebGLData, StyleImageWebGLTarget, TextFit} from './style/style_image.ts';
+import type {StyleLayer, PaintPropertyEntry} from './style/style_layer.ts';
+import type {Tile} from './tile/tile.ts';
+import type {GeoJSONFeatureDiff, GeoJSONFeatureId, GeoJSONSourceDiff} from './source/geojson_source_diff.ts';
+import type {QueryRenderedFeaturesOptions, QuerySourceFeatureOptions} from './source/query_features.ts';
+import type {RequestTransformFunction, ResourceType} from './util/request_manager.ts';
+import type {OverscaledTileID} from './tile/tile_id.ts';
+import type {PositionAnchor} from './ui/anchor.ts';
+import type {CustomLayerProjectionData, ProjectionData, ProjectionDataParams, ProjectionMatrix, RendererProjectionData} from './geo/projection/projection_data.ts';
+import type {WorkerTileResult} from './source/worker_source.ts';
+import type {Actor, IActor} from './util/actor.ts';
+import type {Bucket} from './data/bucket.ts';
+import type {CollisionBoxArray} from './data/array_types.g.ts';
+import type {AlphaImage} from './util/image.ts';
+import type {GlyphPosition, GlyphPositions} from './render/glyph_atlas.ts';
+import type {ImageAtlas} from './render/image_atlas.ts';
+import type {StyleGlyph} from './style/style_glyph.ts';
+import type {FeatureIndex} from './data/feature_index.ts';
+import type {DashEntry} from './render/line_atlas.ts';
+import type {Painter} from './render/painter.ts';
+import type {WorkerGlobalScopeInterface} from './util/web_worker.ts';
+import type {MapRenderer} from './render/renderer_factory.ts';
 const version = packageJSON.version;
 
 export type * from '@maplibre/maplibre-gl-style-spec';
 
 /**
- * `maplibregl` is the global object that allows configurations that are not specific to a map instance
+ * Sets the map's [RTL text plugin](https://www.mapbox.com/mapbox-gl-js/plugins/#mapbox-gl-rtl-text).
+ * Necessary for supporting the Arabic and Hebrew languages, which are written right-to-left.
  *
- * @group Main
+ * @param pluginURL - URL pointing to the Mapbox RTL text plugin source.
+ * @param lazy - If set to `true`, maplibre will defer loading the plugin until rtl text is encountered,
+ * rtl text will then be rendered only after the plugin finishes loading.
+ * @example
+ * ```ts
+ * setRTLTextPlugin('https://unpkg.com/@mapbox/mapbox-gl-rtl-text@0.3.0/dist/mapbox-gl-rtl-text.js', false);
+ * ```
+ * @see [Add support for right-to-left scripts](https://maplibre.org/maplibre-gl-js/docs/examples/add-support-for-right-to-left-scripts/)
+ * @see [Display and style rich text labels](https://maplibre.org/maplibre-gl-js/docs/examples/display-and-style-rich-text-labels/)
  */
-class MapLibreGL {
-    static Map = Map;
-    static NavigationControl = NavigationControl;
-    static GeolocateControl = GeolocateControl;
-    static AttributionControl = AttributionControl;
-    static LogoControl = LogoControl;
-    static ScaleControl = ScaleControl;
-    static FullscreenControl = FullscreenControl;
-    static TerrainControl = TerrainControl;
-    static Popup = Popup;
-    static Marker = Marker;
-    static Style = Style;
-    static LngLat = LngLat;
-    static LngLatBounds = LngLatBounds;
-    static Point = Point;
-    static MercatorCoordinate = MercatorCoordinate;
-    static Evented = Evented;
-    static AJAXError = AJAXError;
-    static config = config;
-    static CanvasSource = CanvasSource;
-    static GeoJSONSource = GeoJSONSource;
-    static ImageSource = ImageSource;
-    static RasterDEMTileSource = RasterDEMTileSource;
-    static RasterTileSource = RasterTileSource;
-    static VectorTileSource = VectorTileSource;
-    static VideoSource = VideoSource;
-    /**
-     * Sets the map's [RTL text plugin](https://www.mapbox.com/mapbox-gl-js/plugins/#mapbox-gl-rtl-text).
-     * Necessary for supporting the Arabic and Hebrew languages, which are written right-to-left.
-     *
-     * @param pluginURL - URL pointing to the Mapbox RTL text plugin source.
-     * @param lazy - If set to `true`, mapboxgl will defer loading the plugin until rtl text is encountered,
-     * rtl text will then be rendered only after the plugin finishes loading.
-     * @example
-     * ```ts
-     * maplibregl.setRTLTextPlugin('https://unpkg.com/@mapbox/mapbox-gl-rtl-text@0.2.3/mapbox-gl-rtl-text.js');
-     * ```
-     * @see [Add support for right-to-left scripts](https://maplibre.org/maplibre-gl-js/docs/examples/mapbox-gl-rtl-text/)
-     */
-    static setRTLTextPlugin = (pluginURL: string, lazy: boolean) => rtlMainThreadPluginFactory().setRTLTextPlugin(pluginURL, lazy);
-    /**
-     * Gets the map's [RTL text plugin](https://www.mapbox.com/mapbox-gl-js/plugins/#mapbox-gl-rtl-text) status.
-     * The status can be `unavailable` (i.e. not requested or removed), `loading`, `loaded` or `error`.
-     * If the status is `loaded` and the plugin is requested again, an error will be thrown.
-     *
-     * @example
-     * ```ts
-     * const pluginStatus = maplibregl.getRTLTextPluginStatus();
-     * ```
-     */
-    static getRTLTextPluginStatus = () => rtlMainThreadPluginFactory().getRTLTextPluginStatus();
-    /**
-     * Initializes resources like WebWorkers that can be shared across maps to lower load
-     * times in some situations. `maplibregl.workerUrl` and `maplibregl.workerCount`, if being
-     * used, must be set before `prewarm()` is called to have an effect.
-     *
-     * By default, the lifecycle of these resources is managed automatically, and they are
-     * lazily initialized when a Map is first created. By invoking `prewarm()`, these
-     * resources will be created ahead of time, and will not be cleared when the last Map
-     * is removed from the page. This allows them to be re-used by new Map instances that
-     * are created later. They can be manually cleared by calling
-     * `maplibregl.clearPrewarmedResources()`. This is only necessary if your web page remains
-     * active but stops using maps altogether.
-     *
-     * This is primarily useful when using GL-JS maps in a single page app, wherein a user
-     * would navigate between various views that can cause Map instances to constantly be
-     * created and destroyed.
-     *
-     * @example
-     * ```ts
-     * maplibregl.prewarm()
-     * ```
-     */
-    static prewarm = prewarm;
-    /**
-     * Clears up resources that have previously been created by `maplibregl.prewarm()`.
-     * Note that this is typically not necessary. You should only call this function
-     * if you expect the user of your app to not return to a Map view at any point
-     * in your application.
-     *
-     * @example
-     * ```ts
-     * maplibregl.clearPrewarmedResources()
-     * ```
-     */
-    static clearPrewarmedResources = clearPrewarmedResources;
-    /**
-     * Returns the package version of the library
-     * @returns Package version of the library
-     */
-    static get version(): string {
-        return version;
-    }
-
-    /**
-     * Gets and sets the number of web workers instantiated on a page with GL JS maps.
-     * By default, workerCount is 1 except for Safari browser where it is set to half the number of CPU cores (capped at 3).
-     * Make sure to set this property before creating any map instances for it to have effect.
-     *
-     * @returns Number of workers currently configured.
-     * @example
-     * ```ts
-     * maplibregl.workerCount = 2;
-     * ```
-     */
-    static get workerCount(): number {
-        return WorkerPool.workerCount;
-    }
-
-    static set workerCount(count: number) {
-        WorkerPool.workerCount = count;
-    }
-    /**
-     * Gets and sets the maximum number of images (raster tiles, sprites, icons) to load in parallel,
-     * which affects performance in raster-heavy maps. 16 by default.
-     *
-     * @returns Number of parallel requests currently configured.
-     * @example
-     * ```ts
-     * maplibregl.maxParallelImageRequests = 10;
-     * ```
-     */
-    static get maxParallelImageRequests(): number {
-        return config.MAX_PARALLEL_IMAGE_REQUESTS;
-    }
-
-    static set maxParallelImageRequests(numRequests: number) {
-        config.MAX_PARALLEL_IMAGE_REQUESTS = numRequests;
-    }
-
-    static get workerUrl(): string {
-        return config.WORKER_URL;
-    }
-
-    static set workerUrl(value: string) {
-        config.WORKER_URL = value;
-    }
-
-    /**
-     * Sets a custom load tile function that will be called when using a source that starts with a custom url schema.
-     * The example below will be triggered for custom:// urls defined in the sources list in the style definitions.
-     * The function passed will receive the request parameters and should call the callback with the resulting request,
-     * for example a pbf vector tile, non-compressed, represented as ArrayBuffer.
-     *
-     * @param customProtocol - the protocol to hook, for example 'custom'
-     * @param loadFn - the function to use when trying to fetch a tile specified by the customProtocol
-     * @example
-     * This will fetch a file using the fetch API (this is obviously a non interesting example...)
-     * ```ts
-     * maplibregl.addProtocol('custom', async (params, abortController) => {
-            const t = await fetch(`https://${params.url.split("://")[1]}`);
-            if (t.status == 200) {
-                const buffer = await t.arrayBuffer();
-                return {data: buffer}
-            } else {
-                throw new Error(`Tile fetch error: ${t.statusText}`));
-            }
-        });
-     * // the following is an example of a way to return an error when trying to load a tile
-     * maplibregl.addProtocol('custom2', async (params, abortController) => {
-     *      throw new Error('someErrorMessage'));
-     * });
-     * ```
-     */
-    static addProtocol(customProtocol: string, loadFn: AddProtocolAction) {
-        config.REGISTERED_PROTOCOLS[customProtocol] = loadFn;
-    }
-
-    /**
-     * Removes a previously added protocol
-     *
-     * @param customProtocol - the custom protocol to remove registration for
-     * @example
-     * ```ts
-     * maplibregl.removeProtocol('custom');
-     * ```
-     */
-    static removeProtocol(customProtocol: string) {
-        delete config.REGISTERED_PROTOCOLS[customProtocol];
-    }
-
-    /**
-     * Adds a [custom source type](#Custom Sources), making it available for use with
-     * {@link Map#addSource}.
-     * @param name - The name of the source type; source definition objects use this name in the `{type: ...}` field.
-     * @param SourceType - A {@link SourceClass} - which is a constructor for the {@link Source} interface.
-     * @returns a promise that is resolved when the source type is ready or with an error argument if there is an error.
-     */
-    static addSourceType = (name: string, sourceType: SourceClass) => addSourceType(name, sourceType);
+function setRTLTextPlugin(pluginURL: string, lazy: boolean): Promise<void> {
+    return rtlMainThreadPluginFactory().setRTLTextPlugin(pluginURL, lazy);
 }
+/**
+ * Gets the map's [RTL text plugin](https://www.mapbox.com/mapbox-gl-js/plugins/#mapbox-gl-rtl-text) status.
+ * The status can be `unavailable` (i.e. not requested or removed), `loading`, `loaded` or `error`.
+ * If the status is `loaded` and the plugin is requested again, an error will be thrown.
+ *
+ * @example
+ * ```ts
+ * const pluginStatus = getRTLTextPluginStatus();
+ * ```
+ */
+function getRTLTextPluginStatus(): string {
+    return rtlMainThreadPluginFactory().getRTLTextPluginStatus();
+}
+/**
+ * Returns the package version of the library
+ * @returns Package version of the library
+ */
+function getVersion(): string { return version; }
+/**
+ * Gets the number of web workers instantiated on a page with GL JS maps.
+ * By default, workerCount is 1 except for Safari browser where it is set to half the number of CPU cores (capped at 3).
+ * Make sure to set this property before creating any map instances for it to have effect.
+ *
+ * @returns Number of workers currently configured.
+ * @example
+ * ```ts
+ * const workerCount = getWorkerCount()
+ * ```
+ */
+function getWorkerCount(): number { return WorkerPool.workerCount; }
+/**
+ * Sets the number of web workers instantiated on a page with GL JS maps.
+ * By default, workerCount is 1 except for Safari browser where it is set to half the number of CPU cores (capped at 3).
+ * Make sure to set this property before creating any map instances for it to have effect.
+ *
+ * @example
+ * ```ts
+ * setWorkerCount(2);
+ * ```
+ */
+function setWorkerCount(count: number): void { WorkerPool.workerCount = count; }
+/**
+ * Gets and sets the maximum number of images (raster tiles, sprites, icons) to load in parallel,
+ * which affects performance in raster-heavy maps. 16 by default.
+ *
+ * @returns Number of parallel requests currently configured.
+ * @example
+ * ```ts
+ * getMaxParallelImageRequests();
+ * ```
+ */
+function getMaxParallelImageRequests(): number { return config.MAX_PARALLEL_IMAGE_REQUESTS; }
+/**
+ * Sets the maximum number of images (raster tiles, sprites, icons) to load in parallel,
+ * which affects performance in raster-heavy maps. 16 by default.
+ *
+ * @example
+ * ```ts
+ * setMaxParallelImageRequests(10);
+ * ```
+ */
+function setMaxParallelImageRequests(numRequests: number): void { config.MAX_PARALLEL_IMAGE_REQUESTS = numRequests; }
+/**
+ * Gets the worker url
+ * @returns The worker url
+ */
+function getWorkerUrl(): string { return config.WORKER_URL; }
+/**
+ * Sets the worker url
+ */
+function setWorkerUrl(value: string): void { config.WORKER_URL = value; }
+/**
+ * Allows loading javascript code in the worker thread.
+ * *Note* that since this is using some very internal classes and flows it is considered experimental and can break at any point.
+ *
+ * It can be useful for the following examples:
+ * 1. Using `self.addProtocol` in the worker thread - note that you might need to also register the protocol on the main thread.
+ * 2. Using `self.registerWorkerSource(workerSource: WorkerSource)` to register a worker source, which should come with `addSourceType` usually.
+ * 3. using `self.actor.registerMessageHandler` to override some internal worker operations
+ * @param workerUrl - the worker url e.g. a url of a javascript file to load in the worker
+ * @returns
+ *
+ * @example
+ * ```ts
+ * // below is an example of sending a js file to the worker to load the method there
+ * // Note that you'll need to call the global function `addProtocol` in the worker to register the protocol there.
+ * // add-protocol-worker.js
+ * async function loadFn(params, abortController) {
+ *     const t = await fetch(`https://${params.url.split("://")[1]}`);
+ *     if (t.status == 200) {
+ *         const buffer = await t.arrayBuffer();
+ *         return {data: buffer}
+ *     } else {
+ *         throw new Error(`Tile fetch error: ${t.statusText}`);
+ *     }
+ * }
+ * self.addProtocol('custom', loadFn);
+ *
+ * // main.js
+ * importScriptInWorkers('add-protocol-worker.js');
+ * ```
+ */
+async function importScriptInWorkers(workerUrl: string): Promise<void> { await getGlobalDispatcher().broadcast(MessageType.importScript, workerUrl); }
 
-//This gets automatically stripped out in production builds.
-Debug.extend(MapLibreGL, {isSafari, getPerformanceMetrics: PerformanceUtils.getPerformanceMetrics});
-
-export default MapLibreGL;
+export {
+    Map,
+    Map as MapLibreMap,
+    NavigationControl,
+    GeolocateControl,
+    GeolocateEvent,
+    GeolocatePositionEvent,
+    GeolocateErrorEvent,
+    AttributionControl,
+    LogoControl,
+    ScaleControl,
+    FullscreenControl,
+    FullscreenEvent,
+    TerrainControl,
+    GlobeControl,
+    Hash,
+    Popup,
+    PopupEvent,
+    Marker,
+    MarkerDragEvent,
+    MarkerClickEvent,
+    Style,
+    LngLat,
+    LngLatBounds,
+    Point,
+    MercatorCoordinate,
+    Evented,
+    Event,
+    AJAXError,
+    GPUInitializationError,
+    config,
+    CanvasSource,
+    GeoJSONSource,
+    ImageSource,
+    RasterDEMTileSource,
+    RasterTileSource,
+    VectorTileSource,
+    LoadTileResult,
+    VideoSource,
+    EdgeInsets,
+    BoxZoomHandler,
+    DragRotateHandler,
+    DragPanHandler,
+    ScrollZoomHandler,
+    TwoFingersTouchZoomRotateHandler,
+    CooperativeGesturesHandler,
+    DoubleClickZoomHandler,
+    KeyboardHandler,
+    TwoFingersTouchZoomHandler,
+    TwoFingersTouchRotateHandler,
+    TwoFingersTouchPitchHandler,
+    MapWheelEvent,
+    MapTouchEvent,
+    MapMouseEvent,
+    MapProjectionEvent,
+    MapTerrainEvent,
+    MapStyleImageMissingEvent,
+    MapStyleDataEvent,
+    MapStyleLoadEvent,
+    MapSourceDataEvent,
+    MapBoxZoomEvent,
+    MapLibreEvent,
+    MapMovementEvent,
+    MapContextEvent,
+    ErrorEvent,
+    type Handler,
+    type RequireAtLeastOne,
+    type CameraUpdateTransformFunction,
+    type TransformConstrainFunction,
+    type CustomRenderMethod,
+    type CalculateTileZoomFunction,
+    type MapSourceDataType,
+    type TileMesh,
+    type CreateTileMeshOptions,
+    type ControlPosition,
+    type Subscription,
+    type Complete,
+    type CameraOptions,
+    type CenterZoomBearing,
+    type StyleImage,
+    type StyleImageData,
+    type StyleImageMetadata,
+    type StyleLayer,
+    type PaintPropertyEntry,
+    type GetResourceResponse,
+    type MapGeoJSONFeature,
+    type Alignment,
+    type AddProtocolAction,
+    type SourceClass,
+    type IndicesType,
+    type AttributionControlOptions,
+    type CanonicalTileRange,
+    type Tile,
+    type Listener,
+    type EventTypeMap,
+    type ErrorEventType,
+    type EventedParentData,
+    type Coordinates,
+    type ImageSourceImage,
+    type UpdateImageOptions,
+    type DragPanOptions,
+    type FullscreenControlOptions,
+    type GetClusterOptions,
+    type SetClusterOptions,
+    type GeoJSONSourceDiff,
+    type GeolocateControlOptions,
+    type LogoControlOptions,
+    type StyleImageInterface,
+    type StyleImageWebGLData,
+    type StyleImageWebGLTarget,
+    type AddLayerObject,
+    type StyleSetterOptions,
+    type CameraForBoundsOptions,
+    type EaseToOptions,
+    type FitBoundsOptions,
+    type FlyToOptions,
+    type FeatureIdentifier,
+    type JumpToOptions,
+    type QueryRenderedFeaturesOptions,
+    type QuerySourceFeatureOptions,
+    type AnimationOptions,
+    type StyleSwapOptions,
+    type StyleOptions,
+    type RequestTransformFunction,
+    type MarkerOptions,
+    type NavigationControlOptions,
+    type PopupOptions,
+    type Offset,
+    type OverscaledTileID,
+    type ScaleControlOptions,
+    type Unit,
+    type AroundCenterOptions,
+    type BoxZoomEndHandler,
+    type BoxZoomHandlerOptions,
+    type HandlerResult,
+    type CustomRenderMethodInput,
+    type ExpiryData,
+    type PositionAnchor,
+    type ProjectionData,
+    type ProjectionDataParams,
+    type CustomLayerProjectionData,
+    type Mat4f32,
+    type Mat4f64,
+    type ProjectionMatrix,
+    type RendererProjectionData,
+    type GeoJSONFeatureId,
+    type GeoJSONFeatureDiff,
+    type TextFit,
+    type TransformStyleFunction,
+    type DistributiveOmit,
+    type DistributiveKeys,
+    type RequestParameters,
+    type RequestResponseMessageMap,
+    type WorkerTileResult,
+    type ResourceType,
+    type Dispatcher,
+    type Actor,
+    type IActor,
+    type ActorMessage,
+    type Bucket,
+    type CollisionBoxArray,
+    type FeatureIndex,
+    type AlphaImage,
+    type GlyphPositions,
+    type GlyphPosition,
+    type ImageAtlas,
+    type MessageType,
+    type StyleGlyph,
+    type MapOptions,
+    type MapRenderer,
+    type MissingStyleImageResolver,
+    type StyleImageSource,
+    type GestureOptions,
+    type WebGLContextAttributesWithType,
+    type IControl,
+    type CustomLayerInterface,
+    type CustomLayerProjectionDataParams,
+    type UnwrappedTileIDLiteral,
+    type CanvasSourceSpecification,
+    type PaddingOptions,
+    type LngLatLike,
+    type PointLike,
+    type LngLatBoundsLike,
+    type Source,
+    type MapLayerTouchEvent,
+    type MapLayerMouseEvent,
+    type MapLayerEventType,
+    type MapEventType,
+    type SourceEventType,
+    type GeolocateControlEventType,
+    type FullscreenControlEventType,
+    type PopupEventType,
+    type MarkerEventType,
+    type GeoJSONFeature,
+    type CoveringTilesOptions,
+    type DashEntry,
+    type Painter,
+    type WorkerGlobalScopeInterface,
+    setRTLTextPlugin,
+    getRTLTextPluginStatus,
+    prewarm,
+    clearPrewarmedResources,
+    getVersion,
+    getWorkerCount,
+    setWorkerCount,
+    getMaxParallelImageRequests,
+    setMaxParallelImageRequests,
+    getWorkerUrl,
+    setWorkerUrl,
+    addProtocol,
+    removeProtocol,
+    addSourceType,
+    importScriptInWorkers,
+    createTileMesh,
+    now,
+    setNow,
+    restoreNow,
+    isTimeFrozen,
+    getGlobalDispatcher,
+    EXTENT
+};

@@ -1,11 +1,18 @@
-import {WorkerTile} from '../source/worker_tile';
-import {GeoJSONWrapper, Feature} from '../source/geojson_wrapper';
-import {OverscaledTileID} from '../source/tile_id';
-import {StyleLayerIndex} from '../style/style_layer_index';
-import {WorkerTileParameters} from './worker_source';
-import {VectorTile} from '@mapbox/vector-tile';
+import {describe, test, expect, vi} from 'vitest';
+import {WorkerTile} from '../source/worker_tile.ts';
+import {type Feature, GeoJSONWrapper, type VectorTileLike} from '@maplibre/vt-pbf';
+import {OverscaledTileID} from '../tile/tile_id.ts';
+import {StyleLayerIndex} from '../style/style_layer_index.ts';
+import {MessageType} from '../util/actor_messages.ts';
+import {SubdivisionGranularitySetting} from '../render/subdivision_granularity_settings.ts';
+import {Color} from '@maplibre/maplibre-gl-style-spec';
+import type {WorkerTileParameters, WorkerTileWithData} from './worker_source.ts';
+import type {EvaluationParameters} from '../style/evaluation_parameters.ts';
+import type {PossiblyEvaluated} from '../style/properties.ts';
+import type {CirclePaintProps, CirclePaintPropsPossiblyEvaluated} from '../style/style_layer/circle_style_layer_properties.g.ts';
+import type {SymbolLayoutProps, SymbolLayoutPropsPossiblyEvaluated} from '../style/style_layer/symbol_style_layer_properties.g.ts';
 
-function createWorkerTile() {
+function createWorkerTile(params?: {globalState?: Record<string, any>}): WorkerTile {
     return new WorkerTile({
         uid: '',
         zoom: 0,
@@ -13,7 +20,8 @@ function createWorkerTile() {
         tileSize: 512,
         source: 'source',
         tileID: new OverscaledTileID(1, 0, 1, 1, 1),
-        overscaling: 1
+        overscaling: 1,
+        globalState: params?.globalState
     } as any as WorkerTileParameters);
 }
 
@@ -25,8 +33,18 @@ function createWrapper() {
     } as any as Feature]);
 }
 
+function createLineWrapper() {
+    return new GeoJSONWrapper([{
+        type: 2,
+        geometry: [[0, 0], [1, 1]],
+        tags: {}
+    } as any as Feature]);
+}
+
 describe('worker tile', () => {
-    test('WorkerTile#parse', async () => {
+    test('WorkerTile.parse', async () => {
+        const originalWarn = console.warn;
+        console.warn = vi.fn();
         const layerIndex = new StyleLayerIndex([{
             id: 'test',
             source: 'source',
@@ -34,11 +52,64 @@ describe('worker tile', () => {
         }]);
 
         const tile = createWorkerTile();
-        const result = await tile.parse(createWrapper(), layerIndex, [], {} as any);
+        const result = await tile.parse(createWrapper(), layerIndex, [], {} as any, SubdivisionGranularitySetting.noSubdivision) as WorkerTileWithData;
         expect(result.buckets[0]).toBeTruthy();
+        console.warn = originalWarn;
     });
 
-    test('WorkerTile#parse skips hidden layers', async () => {
+    test('WorkerTile.parse layer with layout property', async () => {
+        const layerIndex = new StyleLayerIndex([{
+            id: 'test',
+            source: 'source',
+            type: 'line',
+            layout: {
+                'line-join': 'bevel'
+            }
+        }]);
+
+        const tile = createWorkerTile();
+        const result = await tile.parse(createLineWrapper(), layerIndex, [], {} as any, SubdivisionGranularitySetting.noSubdivision) as WorkerTileWithData;
+        expect(result.buckets[0]).toBeTruthy();
+        expect(result.buckets[0].layers[0].layout._values['line-join'].value.value).toBe('bevel');
+    });
+
+    test('WorkerTile.parse layer with layout property using global-state', async () => {
+        const layerIndex = new StyleLayerIndex([{
+            id: 'test',
+            source: 'source',
+            type: 'line',
+            layout: {
+                'line-join': ['global-state', 'test']
+            }
+        }], {test: 'bevel'});
+
+        const tile = createWorkerTile({
+            globalState: {test: 'bevel'}
+        });
+        const result = await tile.parse(createLineWrapper(), layerIndex, [], {} as any, SubdivisionGranularitySetting.noSubdivision) as WorkerTileWithData;
+        expect(result.buckets[0]).toBeTruthy();
+        expect(result.buckets[0].layers[0].layout._values['line-join'].value.value).toBe('bevel');
+    });
+
+    test('WorkerTile.parse layer with paint property using global-state', async () => {
+        const layerIndex = new StyleLayerIndex([{
+            id: 'test',
+            source: 'source',
+            type: 'fill-extrusion',
+            paint: {
+                'fill-extrusion-height': ['global-state', 'test']
+            }
+        }], {test: 1});
+
+        const tile = createWorkerTile({
+            globalState: {test: 1}
+        });
+        const result = await tile.parse(createLineWrapper(), layerIndex, [], {} as any, SubdivisionGranularitySetting.noSubdivision) as WorkerTileWithData;
+        expect(result.buckets[0]).toBeTruthy();
+        expect(result.buckets[0].layers[0].paint._values['fill-extrusion-height'].value.value).toBe(1);
+    });
+
+    test('WorkerTile.parse skips hidden layers', async () => {
         const layerIndex = new StyleLayerIndex([{
             id: 'test-hidden',
             source: 'source',
@@ -47,11 +118,11 @@ describe('worker tile', () => {
         }]);
 
         const tile = createWorkerTile();
-        const result = await tile.parse(createWrapper(), layerIndex, [], {} as any);
+        const result = await tile.parse(createWrapper(), layerIndex, [], {} as any, SubdivisionGranularitySetting.noSubdivision) as WorkerTileWithData;
         expect(result.buckets).toHaveLength(0);
     });
 
-    test('WorkerTile#parse skips layers without a corresponding source layer', async () => {
+    test('WorkerTile.parse skips layers without a corresponding source layer', async () => {
         const layerIndex = new StyleLayerIndex([{
             id: 'test',
             source: 'source',
@@ -60,11 +131,11 @@ describe('worker tile', () => {
         }]);
 
         const tile = createWorkerTile();
-        const result = await tile.parse({layers: {}}, layerIndex, [], {} as any);
+        const result = await tile.parse({layers: {}}, layerIndex, [], {} as any, SubdivisionGranularitySetting.noSubdivision) as WorkerTileWithData;
         expect(result.buckets).toHaveLength(0);
     });
 
-    test('WorkerTile#parse warns once when encountering a v1 vector tile layer', async () => {
+    test('WorkerTile.parse warns once when encountering a v1 vector tile layer', async () => {
         const layerIndex = new StyleLayerIndex([{
             id: 'test',
             source: 'source',
@@ -78,16 +149,16 @@ describe('worker tile', () => {
                     version: 1
                 }
             }
-        } as any as VectorTile;
+        } as any as VectorTileLike;
 
-        const spy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        const spy = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
         const tile = createWorkerTile();
-        await tile.parse(data, layerIndex, [], {} as any);
+        await tile.parse(data, layerIndex, [], {} as any, SubdivisionGranularitySetting.noSubdivision);
         expect(spy.mock.calls[0][0]).toMatch(/does not use vector tile spec v2/);
     });
 
-    test('WorkerTile#parse would request all types of dependencies', async () => {
+    test('WorkerTile.parse would request all types of dependencies', async () => {
         const tile = createWorkerTile();
         const layerIndex = new StyleLayerIndex([{
             id: '1',
@@ -106,6 +177,14 @@ describe('worker tile', () => {
                 'icon-image': 'hello',
                 'text-font': ['StandardFont-Bold'],
                 'text-field': '{name}'
+            }
+        }, {
+            id: 'line-layer',
+            type: 'line',
+            source: 'source',
+            'source-layer': 'test',
+            paint: {
+                'line-dasharray': ['case', ['has', 'road_type'], ['literal', [2, 1]], ['literal', [1, 2]]]
             }
         }]);
 
@@ -129,27 +208,34 @@ describe('worker tile', () => {
                     })
                 }
             }
-        } as any as VectorTile;
+        } as any as VectorTileLike;
 
-        const sendAsync = jest.fn().mockImplementation((message: {type: string; data: any}) => {
-            const response = message.type === 'getImages' ?
-                {'hello': {width: 1, height: 1, data: new Uint8Array([0])}} :
-                {'StandardFont-Bold': {width: 1, height: 1, data: new Uint8Array([0])}};
-            return Promise.resolve(response);
+        const sendAsync = vi.fn().mockImplementation((message: {type: string; data: any}) => {
+            if (message.type === MessageType.getImages) {
+                return Promise.resolve({'hello': {width: 1, height: 1, data: new Uint8Array([0])}});
+            } else if (message.type === MessageType.getGlyphs) {
+                return Promise.resolve({'StandardFont-Bold': {width: 1, height: 1, data: new Uint8Array([0])}});
+            } else if (message.type === MessageType.getDashes) {
+                return Promise.resolve({
+                    '2,1,false': {y: 0, height: 16, width: 256},
+                    '1,2,false': {y: 16, height: 16, width: 256}
+                });
+            }
         });
 
         const actorMock = {
             sendAsync
         };
-        const result = await tile.parse(data, layerIndex, ['hello'], actorMock);
+        const result = await tile.parse(data, layerIndex, ['hello'], actorMock, SubdivisionGranularitySetting.noSubdivision);
         expect(result).toBeDefined();
-        expect(sendAsync).toHaveBeenCalledTimes(3);
-        expect(sendAsync).toHaveBeenCalledWith(expect.objectContaining({data: expect.objectContaining({'icons': ['hello'], 'type': 'icons'})}), expect.any(Object));
-        expect(sendAsync).toHaveBeenCalledWith(expect.objectContaining({data: expect.objectContaining({'icons': ['hello'], 'type': 'patterns'})}), expect.any(Object));
-        expect(sendAsync).toHaveBeenCalledWith(expect.objectContaining({data: expect.objectContaining({'source': 'source', 'type': 'glyphs', 'stacks': {'StandardFont-Bold': [101, 115, 116]}})}), expect.any(Object));
+        expect(sendAsync).toHaveBeenCalledTimes(4); // icons, patterns, glyphs, dashes
+        expect(sendAsync).toHaveBeenCalledWith(expect.objectContaining({type: 'GI', data: expect.objectContaining({'icons': ['hello'], 'type': 'icons'})}), expect.any(Object));
+        expect(sendAsync).toHaveBeenCalledWith(expect.objectContaining({type: 'GI', data: expect.objectContaining({'icons': ['hello'], 'type': 'patterns'})}), expect.any(Object));
+        expect(sendAsync).toHaveBeenCalledWith(expect.objectContaining({type: 'GG', data: expect.objectContaining({'source': 'source', 'type': 'glyphs', 'stacks': {'StandardFont-Bold': [101, 115, 116]}})}), expect.any(Object));
+        expect(sendAsync).toHaveBeenCalledWith(expect.objectContaining({type: 'GDA', data: expect.objectContaining({'dashes': expect.any(Object)})}), expect.any(Object));
     });
 
-    test('WorkerTile#parse would cancel and only event once on repeated reparsing', async () => {
+    test('WorkerTile.parse would cancel and only event once on repeated reparsing', async () => {
         const tile = createWorkerTile();
         const layerIndex = new StyleLayerIndex([{
             id: '1',
@@ -191,10 +277,10 @@ describe('worker tile', () => {
                     })
                 }
             }
-        } as any as VectorTile;
+        } as any as VectorTileLike;
 
         let cancelCount = 0;
-        const sendAsync = jest.fn().mockImplementation((message: {type: string; data: unknown}, abortController: AbortController) => {
+        const sendAsync = vi.fn().mockImplementation((message: {type: string; data: unknown}, abortController: AbortController) => {
             return new Promise((resolve, _reject) => {
                 const res = setTimeout(() => {
                     const response = message.type === 'getImages' ?
@@ -213,14 +299,60 @@ describe('worker tile', () => {
         const actorMock = {
             sendAsync
         };
-        tile.parse(data, layerIndex, ['hello'], actorMock).then(() => expect(false).toBeTruthy());
-        tile.parse(data, layerIndex, ['hello'], actorMock).then(() => expect(false).toBeTruthy());
-        const result = await tile.parse(data, layerIndex, ['hello'], actorMock);
+        const onSettled = vi.fn();
+        tile.parse(data, layerIndex, ['hello'], actorMock, SubdivisionGranularitySetting.noSubdivision).then(onSettled, onSettled);
+        tile.parse(data, layerIndex, ['hello'], actorMock, SubdivisionGranularitySetting.noSubdivision).then(onSettled, onSettled);
+        const result = await tile.parse(data, layerIndex, ['hello'], actorMock, SubdivisionGranularitySetting.noSubdivision);
+        expect(onSettled).not.toHaveBeenCalled();
         expect(result).toBeDefined();
         expect(cancelCount).toBe(6);
         expect(sendAsync).toHaveBeenCalledTimes(9);
         expect(sendAsync).toHaveBeenCalledWith(expect.objectContaining({data: expect.objectContaining({'icons': ['hello'], 'type': 'icons'})}), expect.any(Object));
         expect(sendAsync).toHaveBeenCalledWith(expect.objectContaining({data: expect.objectContaining({'icons': ['hello'], 'type': 'patterns'})}), expect.any(Object));
         expect(sendAsync).toHaveBeenCalledWith(expect.objectContaining({data: expect.objectContaining({'source': 'source', 'type': 'glyphs', 'stacks': {'StandardFont-Bold': [101, 115, 116]}})}), expect.any(Object));
+    });
+
+    test('WorkerTile.parse passes global-state to layout properties', async () => {
+        const globalState = {} as any;
+        const layerIndex = new StyleLayerIndex([
+            {
+                id: 'layer-id',
+                type: 'symbol',
+                source: 'source',
+                layout: {
+                    'text-size': ['global-state', 'size']
+                }
+            }
+        ], globalState);
+
+        const tile = createWorkerTile({globalState});
+        globalState.size = 12;
+        await tile.parse(createLineWrapper(), layerIndex, [], {} as any, SubdivisionGranularitySetting.noSubdivision);
+        const layer = layerIndex._layers['layer-id'];
+        layer.recalculate({} as EvaluationParameters, []);
+        const layout = layer.layout as PossiblyEvaluated<SymbolLayoutProps, SymbolLayoutPropsPossiblyEvaluated>;
+        expect(layout.get('text-size').evaluate({} as any, {})).toBe(12);
+    });
+
+    test('WorkerTile.parse passes global-state to paint properties', async () => {
+        const layerIndex = new StyleLayerIndex([
+            {
+                id: 'circle',
+                type: 'circle',
+                source: 'source',
+                paint: {
+                    'circle-color': ['global-state', 'color'],
+                    'circle-radius': ['global-state', 'radius']
+                }
+            }
+        ], {radius: 15, color: '#FF0000'});
+
+        const tile = createWorkerTile({});
+        await tile.parse(createLineWrapper(), layerIndex, [], {} as any, SubdivisionGranularitySetting.noSubdivision);
+        const layer = layerIndex._layers['circle'];
+        layer.recalculate({zoom: 0} as EvaluationParameters, []);
+        const paint = layer.paint as PossiblyEvaluated<CirclePaintProps, CirclePaintPropsPossiblyEvaluated>;
+        expect(paint.get('circle-color').evaluate({} as any, {})).toEqual(new Color(1, 0, 0, 1));
+        expect(paint.get('circle-radius').evaluate({} as any, {})).toBe(15);
     });
 });

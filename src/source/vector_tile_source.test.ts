@@ -1,14 +1,22 @@
+import {describe, beforeEach, afterEach, test, expect, vi} from 'vitest';
 import {fakeServer, type FakeServer} from 'nise';
-import {Source} from './source';
-import {VectorTileSource} from './vector_tile_source';
-import {Tile} from './tile';
-import {OverscaledTileID} from './tile_id';
-import {Evented} from '../util/evented';
-import {RequestManager} from '../util/request_manager';
-import fixturesSource from '../../test/unit/assets/source.json' assert {type: 'json'};
-import {getMockDispatcher, getWrapDispatcher, sleep, waitForMetadataEvent} from '../util/test/util';
-import {Map} from '../ui/map';
-import {WorkerTileParameters} from './worker_source';
+import {type Source} from './source.ts';
+import {VectorTileSource} from './vector_tile_source.ts';
+import {type Tile} from '../tile/tile.ts';
+import {AJAXError} from '../util/ajax.ts';
+import {AbortError} from '../util/abort_error.ts';
+import {OverscaledTileID} from '../tile/tile_id.ts';
+import {Evented} from '../util/evented.ts';
+import {RequestManager} from '../util/request_manager.ts';
+import fixturesSource from '../../test/unit/assets/source.json' with {type: 'json'};
+import {getMockDispatcher, getWrapDispatcher, sleep, waitForEvent, waitForMetadataEvent} from '../util/test/util.ts';
+import {type Map} from '../ui/map.ts';
+import {type WorkerTileParameters} from './worker_source.ts';
+import {SubdivisionGranularitySetting} from '../render/subdivision_granularity_settings.ts';
+import {type ActorMessage, MessageType} from '../util/actor_messages.ts';
+import {type MapSourceDataEvent} from '../ui/events.ts';
+
+class StubbedEvented extends Evented {}
 
 function createSource(options, transformCallback?, clearTiles = () => {}) {
     const source = new VectorTileSource('id', options, getMockDispatcher(), options.eventedParent);
@@ -16,8 +24,16 @@ function createSource(options, transformCallback?, clearTiles = () => {}) {
         transform: {showCollisionBoxes: false},
         _getMapId: () => 1,
         _requestManager: new RequestManager(transformCallback),
-        style: {sourceCaches: {id: {clearTiles}}},
-        getPixelRatio() { return 1; }
+        style: {
+            tileManagers: {id: {clearTiles}},
+            projection: {
+                get subdivisionGranularity() {
+                    return SubdivisionGranularitySetting.noSubdivision;
+                }
+            }
+        },
+        getGlobalState: () => ({}),
+        getPixelRatio() { return 1; },
     } as any as Map);
 
     source.on('error', () => { }); // to prevent console log of errors
@@ -57,6 +73,7 @@ describe('VectorTileSource', () => {
         const source = createSource({url: '/source.json'});
 
         const promise = waitForMetadataEvent(source);
+        await sleep(0);
         server.respond();
 
         await promise;
@@ -68,7 +85,7 @@ describe('VectorTileSource', () => {
 
     test('transforms the request for TileJSON URL', () => {
         server.respondWith('/source.json', JSON.stringify(fixturesSource));
-        const transformSpy = jest.fn().mockImplementation((url) => {
+        const transformSpy = vi.fn().mockImplementation((url) => {
             return {url};
         });
 
@@ -77,28 +94,52 @@ describe('VectorTileSource', () => {
         expect(transformSpy).toHaveBeenCalledWith('/source.json', 'Source');
     });
 
-    test('fires event with metadata property', done => {
+    test('can asynchronously transform the request for TileJSON URL', async () => {
+        server.respondWith('/source.json', JSON.stringify(fixturesSource));
+        const source = createSource({url: '/source.json'}, async (url) => ({
+            url,
+            headers: {Authorization: 'Bearer token'}
+        }));
+        await sleep(0);
+        server.respond();
+        await waitForMetadataEvent(source);
+        expect(server.requests[0].url).toBe('/source.json');
+        expect(server.requests[0].requestHeaders.Authorization).toBe('Bearer token');
+    });
+
+    test('fires event with metadata property', async () => {
         server.respondWith('/source.json', JSON.stringify(fixturesSource));
         const source = createSource({url: '/source.json'});
-        source.on('data', (e) => {
-            if (e.sourceDataType === 'content') done();
-        });
+        const dataEvent = waitForEvent(source, 'data', (e) => e.sourceDataType === 'content');
+        await sleep(0);
         server.respond();
+        await expect(dataEvent).resolves.toBeDefined();
     });
 
     test('fires "dataloading" event', async () => {
         server.respondWith('/source.json', JSON.stringify(fixturesSource));
-        const evented = new Evented();
-        let dataloadingFired = false;
-        evented.on('dataloading', () => {
-            dataloadingFired = true;
-        });
+        const evented = new StubbedEvented();
+        const dataloadingSpy = vi.fn();
+        evented.on('dataloading', dataloadingSpy);
         const source = createSource({url: '/source.json', eventedParent: evented});
         const promise = waitForMetadataEvent(source);
+        await sleep(0);
         server.respond();
 
         await promise;
-        expect(dataloadingFired).toBeTruthy();
+        expect(dataloadingSpy).toHaveBeenCalled();
+    });
+
+    test('fires "error" event if TileJSON request fails', async () => {
+        server.respondWith('/source.json', [404, {}, '']);
+
+        const source = createSource({url: '/source.json'});
+        const errorEvent = waitForEvent(source, 'error', (e) => e.error.status === 404);
+        await sleep(0);
+        server.respond();
+
+        await expect(errorEvent).resolves.toBeDefined();
+        expect(source.loaded()).toBe(true);
     });
 
     test('serialize URL', () => {
@@ -137,7 +178,7 @@ describe('VectorTileSource', () => {
                 scheme
             });
 
-            let receivedMessage = null;
+            let receivedMessage: ActorMessage<MessageType> = null;
 
             source.dispatcher = getWrapDispatcher()({
                 sendAsync(message) {
@@ -152,7 +193,7 @@ describe('VectorTileSource', () => {
                 tileID: new OverscaledTileID(10, 0, 10, 5, 5)
             } as any as Tile);
 
-            expect(receivedMessage.type).toBe('loadTile');
+            expect(receivedMessage.type).toBe(MessageType.loadTile);
             expect(expectedURL).toBe((receivedMessage.data as WorkerTileParameters).request.url);
         });
     }
@@ -164,8 +205,9 @@ describe('VectorTileSource', () => {
         server.respondWith('/source.json', JSON.stringify(fixturesSource));
 
         const source = createSource({url: '/source.json'});
-        const transformSpy = jest.spyOn(source.map._requestManager, 'transformRequest');
+        const transformSpy = vi.spyOn(source.map._requestManager, 'transformRequest');
         const promise = waitForMetadataEvent(source);
+        await sleep(0);
         server.respond();
         await promise;
 
@@ -180,24 +222,51 @@ describe('VectorTileSource', () => {
         expect(transformSpy).toHaveBeenCalledWith('http://example.com/10/5/5.png', 'Tile');
     });
 
+    test('can asynchronously transform tile request', async () => {
+        const source = createSource({
+            tiles: ['http://example.com/{z}/{x}/{y}.png'],
+            scheme: 'xyz'
+        }, async (url) => ({
+            url,
+            headers: {Authorization: 'Bearer token'}
+        }));
+        let receivedMessage: ActorMessage<MessageType> = null;
+        source.dispatcher = getWrapDispatcher()({
+            sendAsync(message) {
+                receivedMessage = message;
+                return Promise.resolve({});
+            }
+        });
+        await waitForMetadataEvent(source);
+
+        const tile = {
+            tileID: new OverscaledTileID(10, 0, 10, 5, 5),
+            state: 'loading',
+            loadVectorData() {},
+            setExpiryData() {}
+        } as any as Tile;
+        await source.loadTile(tile);
+        expect((receivedMessage.data as WorkerTileParameters).request.url).toBe('http://example.com/10/5/5.png');
+        expect((receivedMessage.data as WorkerTileParameters).request.headers.Authorization).toBe('Bearer token');
+    });
+
     test('loads a tile even in case of 404', async () => {
         server.respondWith('/source.json', JSON.stringify(fixturesSource));
 
         const source = createSource({url: '/source.json'});
         source.dispatcher = getWrapDispatcher()({
             sendAsync(_message) {
-                const error = new Error();
-                (error as any).status = 404;
-                return Promise.reject(error);
+                return Promise.reject(new AJAXError(404, 'Not Found', 'http://localhost/tile', new Blob()));
             }
         });
         const promise = waitForMetadataEvent(source);
+        await sleep(0);
         server.respond();
         await promise;
         const tile = {
             tileID: new OverscaledTileID(10, 0, 10, 5, 5),
             state: 'loading',
-            loadVectorData: jest.fn(),
+            loadVectorData: vi.fn(),
             setExpiryData() {}
         } as any as Tile;
         await source.loadTile(tile);
@@ -214,12 +283,13 @@ describe('VectorTileSource', () => {
             }
         });
         const promise = waitForMetadataEvent(source);
+        await sleep(0);
         server.respond();
         await promise;
         const tile = {
             tileID: new OverscaledTileID(10, 0, 10, 5, 5),
             state: 'loading',
-            loadVectorData: jest.fn(),
+            loadVectorData: vi.fn(),
             setExpiryData() {}
         } as any as Tile;
         await expect(source.loadTile(tile)).rejects.toThrow('Error');
@@ -237,13 +307,14 @@ describe('VectorTileSource', () => {
         });
 
         const promise = waitForMetadataEvent(source);
+        await sleep(0);
         server.respond();
         await promise;
 
         const tile = {
             tileID: new OverscaledTileID(10, 0, 10, 5, 5),
             state: 'loading',
-            loadVectorData: jest.fn(),
+            loadVectorData: vi.fn(),
             setExpiryData() {}
         } as any as Tile;
         await source.loadTile(tile);
@@ -276,8 +347,8 @@ describe('VectorTileSource', () => {
 
         expect(tile.state).toBe('loading');
         await source.loadTile(tile);
-        expect(events).toEqual(['loadTile', 'tileLoaded', 'reloadTile', 'tileLoaded']);
-        await expect(initialLoadPromise).resolves.toBeUndefined();
+        expect(events).toEqual([MessageType.loadTile, 'tileLoaded', MessageType.reloadTile, 'tileLoaded']);
+        await expect(initialLoadPromise).resolves.toStrictEqual({});
     });
 
     test('respects TileJSON.bounds', async () => {
@@ -318,6 +389,7 @@ describe('VectorTileSource', () => {
         const source = createSource({url: '/source.json'});
 
         const promise = waitForMetadataEvent(source);
+        await sleep(0);
         server.respond();
 
         await promise;
@@ -354,21 +426,41 @@ describe('VectorTileSource', () => {
         expect((receivedMessage.data as WorkerTileParameters).request.collectResourceTiming).toBeTruthy();
     });
 
-    test('cancels TileJSON request if removed', () => {
+    test('cancels TileJSON request if removed', async () => {
         const source = createSource({url: '/source.json'});
+        await sleep(0);
         source.onRemove();
         expect((server.lastRequest as any).aborted).toBe(true);
     });
 
-    test('supports url property updates', () => {
+    test('supports url property updates', async () => {
+        server.respondWith('http://localhost:2900/source2.json', JSON.stringify({
+            minzoom: 0,
+            maxzoom: 22,
+            attribution: 'MapLibre',
+            tiles: ['http://example.com/{z}/{x}/{y}.mvt'],
+        }));
+
         const source = createSource({
             url: 'http://localhost:2900/source.json'
         });
+        await sleep(0);
+        const errorHandler = vi.fn();
+        source.on('error', errorHandler);
         source.setUrl('http://localhost:2900/source2.json');
+
+        await sleep(0);
+        server.respond();
+
+        await waitForEvent(source, 'data', (e: MapSourceDataEvent) => e.sourceDataType === 'metadata');
+
+        expect(server.requests).toHaveLength(2);
+        expect(server.requests[0].aborted).toBe(true);
         expect(source.serialize()).toEqual({
             type: 'vector',
             url: 'http://localhost:2900/source2.json'
         });
+        expect(errorHandler).not.toHaveBeenCalled();
     });
 
     test('supports tiles property updates', () => {
@@ -388,13 +480,90 @@ describe('VectorTileSource', () => {
         });
     });
 
-    test('setTiles only clears the cache once the TileJSON has reloaded', async () => {
-        const clearTiles = jest.fn();
+    test('setTiles updates tiles without clearing the cache', async () => {
+        const clearTiles = vi.fn();
         const source = createSource({tiles: ['http://example.com/{z}/{x}/{y}.pbf']}, undefined, clearTiles);
         source.setTiles(['http://example2.com/{z}/{x}/{y}.pbf']);
-        expect(clearTiles.mock.calls).toHaveLength(0);
-        await sleep(0);
-        await source.once('data');
-        expect(clearTiles.mock.calls).toHaveLength(1);
+        const e: MapSourceDataEvent = await waitForEvent(source, 'data', (e: MapSourceDataEvent) => e.sourceDataType === 'content');
+        expect(e.sourceDataChanged).toBe(true);
+        expect(clearTiles).not.toHaveBeenCalled();
+    });
+
+    test('returns early after worker response if tile was aborted', async () => {
+        const source = createSource({
+            tiles: ['http://example.com/{z}/{x}/{y}.png']
+        });
+        await waitForMetadataEvent(source);
+
+        const tile = {
+            tileID: new OverscaledTileID(10, 0, 10, 5, 5),
+            state: 'loading',
+            aborted: false,
+            etag: undefined,
+            loadVectorData: vi.fn(),
+            setExpiryData() {}
+        } as any as Tile;
+
+        source.dispatcher = getWrapDispatcher()({
+            sendAsync(_message, _abortController) {
+                tile.aborted = true;
+                return Promise.resolve({etag: 'test'} as any);
+            }
+        });
+
+        const result = await source.loadTile(tile);
+        expect(result).toBeUndefined();
+        expect(tile.loadVectorData).toHaveBeenCalledTimes(0);
+        expect(tile.etag).toBeUndefined();
+    });
+
+    test('swallows an AbortError from the worker request', async () => {
+        const source = createSource({
+            tiles: ['http://example.com/{z}/{x}/{y}.png']
+        });
+        await waitForMetadataEvent(source);
+
+        const tile = {
+            tileID: new OverscaledTileID(10, 0, 10, 5, 5),
+            state: 'loading',
+            aborted: false,
+            etag: undefined,
+            loadVectorData: vi.fn(),
+            setExpiryData() {}
+        } as any as Tile;
+
+        source.dispatcher = getWrapDispatcher()({
+            sendAsync() {
+                return Promise.reject(new AbortError());
+            }
+        });
+
+        await expect(source.loadTile(tile)).resolves.toBeUndefined();
+        expect(tile.loadVectorData).toHaveBeenCalledTimes(0);
+    });
+
+    test('stores worker etag on tile when present', async () => {
+        const source = createSource({
+            tiles: ['http://example.com/{z}/{x}/{y}.png']
+        });
+
+        source.dispatcher = getWrapDispatcher()({
+            sendAsync(_message) {
+                return Promise.resolve({etag: 'test'} as any);
+            }
+        });
+        await waitForMetadataEvent(source);
+
+        const tile = {
+            tileID: new OverscaledTileID(10, 0, 10, 5, 5),
+            state: 'loading',
+            aborted: false,
+            etag: undefined,
+            loadVectorData: vi.fn(),
+            setExpiryData() {}
+        } as any as Tile;
+
+        await source.loadTile(tile);
+        expect(tile.etag).toBe('test');
     });
 });

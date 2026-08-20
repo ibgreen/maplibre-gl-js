@@ -1,19 +1,22 @@
 {
   "compilerOptions": {
-    "allowJs": true,
+    "forceConsistentCasingInFileNames": true,
     "allowSyntheticDefaultImports": true,
-    "checkJs": true,
-    "isolatedModules": true,
+    "allowImportingTsExtensions": true,
+    "isolatedModules": false,
+    "isolatedDeclarations": true,
+    "declaration": true,
     "noEmit": true,
     "esModuleInterop": true,
     "importHelpers": false,
     "jsx": "react",
     "module": "ESNext",
-    "moduleResolution": "Node",
+    "moduleResolution": "Bundler",
     "resolveJsonModule": true,
     "skipLibCheck": false,
     "strict": false,
-    "target": "ES2016",
+    "target": "es2022",
+    "useDefineForClassFields": false,
     "lib": [
       "ESNext",
       "DOM",
@@ -21,32 +24,26 @@
     ],
     "types": [
       "geojson",
-      "offscreencanvas",
-      "jest"
+      "offscreencanvas"
     ]
   },
-  "ts-node": {
-    "experimentalSpecifierResolution": "node",
-    "esm": true,
-    "compilerOptions": {
-      "target": "es2019",
-      "types": [
-        "node"
-      ]
-    }
-  },
   "include": [
-    "rollup.config.*",
+    "rolldown.config.*",
     "src/**/*",
-    "test/bench/**/*"
+    "test/bench/**/*",
+    "test/integration/**/*",
+    "test/unit/**/*",
+    "vitest.config.*.ts"
   ],
   "exclude": [
     "node_modules",
     "dist",
-    "build/rollup",
-    "test/bench/rollup",
-    "test/bench/run-benchmarks.ts",
-    "test/bench/gl-stats.ts"  ,
-    "test/bench/**/*generated*"
+    "build/rolldown",
+    "test/integration/bundler/vite-rollup-esbuild/**",
+    "test/integration/bundler/vite-rolldown/**",
+    "test/integration/bundler/webpack/**",
+    "test/integration/bundler/esbuild/**",
+    "test/integration/bundler/rollup/**",
+    "test/integration/bundler/turbopack/**"
   ]
 }

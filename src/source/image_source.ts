@@ -1,24 +1,29 @@
-import {CanonicalTileID} from './tile_id';
-import {Event, ErrorEvent, Evented} from '../util/evented';
-import {ImageRequest} from '../util/image_request';
-import {ResourceType} from '../util/request_manager';
-import {EXTENT} from '../data/extent';
-import {RasterBoundsArray} from '../data/array_types.g';
-import rasterBoundsAttributes from '../data/raster_bounds_attributes';
-import {SegmentVector} from '../data/segment';
-import {Texture} from '../render/texture';
-import {MercatorCoordinate} from '../geo/mercator_coordinate';
+import {CanonicalTileID} from '../tile/tile_id.ts';
+import {ErrorEvent, Evented} from '../util/evented.ts';
+import {MapSourceDataEvent, type SourceEventType} from '../ui/events.ts';
+import {ImageRequest} from '../util/image_request.ts';
+import {ResourceType} from '../util/request_manager.ts';
+import {Texture} from '../webgl/texture.ts';
+import {MercatorCoordinate} from '../geo/mercator_coordinate.ts';
 
-import type {Source} from './source';
-import type {CanvasSourceSpecification} from './canvas_source';
-import type {Map} from '../ui/map';
-import type {Dispatcher} from '../util/dispatcher';
-import type {Tile} from './tile';
-import type {VertexBuffer} from '../gl/vertex_buffer';
+import type {Source} from './source.ts';
+import type {CanvasSourceSpecification} from './canvas_source.ts';
+import type {Map} from '../ui/map.ts';
+import type {Dispatcher} from '../util/dispatcher.ts';
+import type {Tile} from '../tile/tile.ts';
 import type {
     ImageSourceSpecification,
     VideoSourceSpecification
 } from '@maplibre/maplibre-gl-style-spec';
+import type Point from '@mapbox/point-geometry';
+import {ensureError, MAX_TILE_ZOOM} from '../util/util.ts';
+import {Bounds} from '../geo/bounds.ts';
+import {isAbortError} from '../util/abort_error.ts';
+import {
+    identityPerspectiveTransform,
+    type RasterPerspectiveTransform
+} from '../webgl/program/raster_program.ts';
+import {mat2, vec3} from 'gl-matrix';
 
 /**
  * Four geographical coordinates,
@@ -29,18 +34,48 @@ import type {
 export type Coordinates = [[number, number], [number, number], [number, number], [number, number]];
 
 /**
- * The options object for the {@link ImageSource#updateImage} method
+ * An already-decoded image that can be handed to an {@link ImageSource} directly,
+ * without a network request.
+ */
+export type ImageSourceImage = HTMLImageElement | HTMLCanvasElement | ImageBitmap | ImageData;
+
+/**
+ * The options object for the {@link ImageSource.updateImage} method.
+ *
+ * Provide exactly one of `url` (to load an image over the network) or `image`
+ * (an already-decoded image to display directly, without a network request).
  */
 export type UpdateImageOptions = {
-    /**
-     * Required image URL.
-     */
-    url: string;
     /**
      * The image coordinates
      */
     coordinates?: Coordinates;
-}
+} & ({
+    /**
+     * The image URL to load.
+     */
+    url: string;
+} | {
+    /**
+     * An already-decoded image (`HTMLImageElement`, `HTMLCanvasElement`, `ImageBitmap` or `ImageData`)
+     * to display directly, without a network request.
+     */
+    image: ImageSourceImage;
+});
+
+export type CanonicalTileRange = {
+    minTileY: number;
+    maxTileY: number;
+
+    /**
+     * Image can exceed the boundary of a single "world" (tile 0/0/0),
+     * so we need to know the tile range for wrapping.
+     */
+    minTileXWrapped: number;
+    maxTileXWrapped: number;
+    minWrap: number;
+    maxWrap: number;
+};
 
 /**
  * A data source containing an image.
@@ -82,16 +117,25 @@ export type UpdateImageOptions = {
  *    ]
  * })
  *
+ * // update with an already-decoded image (no network request)
+ * const bitmap = await createImageBitmap(myCanvas);
+ * mySource.updateImage({image: bitmap});
+ *
  * map.removeSource('some id');  // remove
  * ```
  */
-export class ImageSource extends Evented implements Source {
+export class ImageSource extends Evented<SourceEventType> implements Source {
     type: string;
     id: string;
     minzoom: number;
     maxzoom: number;
     tileSize: number;
     url: string;
+    /**
+     * This object is used to store the range of terrain tiles that overlap with this tile.
+     * It is relevant for image tiles, as the image exceeds single tile boundaries.
+     */
+    terrainTileRanges: {[zoom: string]: CanonicalTileRange};
 
     coordinates: Coordinates;
     tiles: {[_: string]: Tile};
@@ -99,13 +143,14 @@ export class ImageSource extends Evented implements Source {
     dispatcher: Dispatcher;
     map: Map;
     texture: Texture | null;
-    image: HTMLImageElement | ImageBitmap;
+    image: ImageSourceImage;
     tileID: CanonicalTileID;
-    _boundsArray: RasterBoundsArray;
-    boundsBuffer: VertexBuffer;
-    boundsSegments: SegmentVector;
+    tileCoords: Point[];
+    perspectiveTransform: RasterPerspectiveTransform = identityPerspectiveTransform;
+    flippedWindingOrder: boolean = false;
     _loaded: boolean;
-    _request: AbortController;
+    _abortController: AbortController;
+    private _imageDirty: boolean = false;
 
     /** @internal */
     constructor(id: string, options: ImageSourceSpecification | VideoSourceSpecification | CanvasSourceSpecification, dispatcher: Dispatcher, eventedParent: Evented) {
@@ -128,26 +173,29 @@ export class ImageSource extends Evented implements Source {
 
     async load(newCoordinates?: Coordinates): Promise<void> {
         this._loaded = false;
-        this.fire(new Event('dataloading', {dataType: 'source'}));
+        this.fire(new MapSourceDataEvent('dataloading'));
 
         this.url = this.options.url;
 
-        this._request = new AbortController();
+        this._abortController = new AbortController();
         try {
-            const image = await ImageRequest.getImage(this.map._requestManager.transformRequest(this.url, ResourceType.Image), this._request);
-            this._request = null;
+            const image = await ImageRequest.transformAndGetImage(this.map._requestManager, this.url, ResourceType.Image, this._abortController);
+            this._abortController = null;
             this._loaded = true;
 
-            if (image && image.data) {
-                this.image = image.data;
+            if (image?.data) {
+                this._setImage(image.data);
                 if (newCoordinates) {
                     this.coordinates = newCoordinates;
                 }
                 this._finishLoading();
             }
         } catch (err) {
-            this._request = null;
-            this.fire(new ErrorEvent(err));
+            // In case of abort error, the aborter may have started a new request so we don't want to clear its abort controller.
+            if (isAbortError(err)) return;
+            this._abortController = null;
+            this._loaded = true;
+            this.fire(new ErrorEvent(ensureError(err)));
         }
     }
 
@@ -156,44 +204,73 @@ export class ImageSource extends Evented implements Source {
     }
 
     /**
-     * Updates the image URL and, optionally, the coordinates. To avoid having the image flash after changing,
+     * Updates the image and, optionally, the coordinates. To avoid having the image flash after changing,
      * set the `raster-fade-duration` paint property on the raster layer to 0.
      *
+     * Provide exactly one of `url` (to fetch a new image over the network) or `image` (an
+     * already-decoded `HTMLImageElement`, `HTMLCanvasElement`, `ImageBitmap` or `ImageData` to
+     * display directly, without a network request).
+     *
      * @param options - The options object.
-     * @returns `this`
      */
     updateImage(options: UpdateImageOptions): this {
+        if (this._abortController) {
+            this._abortController.abort();
+            this._abortController = null;
+        }
+
+        if ('image' in options) {
+            // Use the already-decoded image directly, skipping the network request.
+            this._loaded = true;
+            this._setImage(options.image);
+            if (options.coordinates) {
+                this.coordinates = options.coordinates;
+            }
+            this._finishLoading();
+            return this;
+        }
+
         if (!options.url) {
             return this;
         }
 
-        if (this._request) {
-            this._request.abort();
-            this._request = null;
-        }
-
         this.options.url = options.url;
-        this.load(options.coordinates).finally(() => { this.texture = null; });
+        this.load(options.coordinates);
         return this;
     }
 
-    _finishLoading() {
+    /** Loaded tiles hold `this.texture`, so the wrapper has to outlive the images in it. */
+    private _setImage(image: ImageSourceImage): void {
+        this.image = image;
+        this._imageDirty = true;
+    }
+
+    /** Teardown only: dropping the reference alone leaves the allocation to the GC. */
+    private _disposeTexture(): void {
+        this.texture?.destroy();
+        this.texture = null;
+    }
+
+    _finishLoading(): void {
         if (this.map) {
             this.setCoordinates(this.coordinates);
-            this.fire(new Event('data', {dataType: 'source', sourceDataType: 'metadata'}));
+            this.fire(new MapSourceDataEvent('data', {sourceDataType: 'metadata'}));
         }
     }
 
-    onAdd(map: Map) {
+    onAdd(map: Map): void {
         this.map = map;
         this.load();
     }
 
-    onRemove() {
-        if (this._request) {
-            this._request.abort();
-            this._request = null;
+    onRemove(): void {
+        if (this._abortController) {
+            this._abortController.abort();
+            this._abortController = null;
         }
+        this._disposeTexture();
+        this.image = null;
+        this.tiles = {};
     }
 
     /**
@@ -203,7 +280,6 @@ export class ImageSource extends Evented implements Source {
      * represented as arrays of longitude and latitude numbers, which define the corners of the image.
      * The coordinates start at the top left corner of the image and proceed in clockwise order.
      * They do not have to represent a rectangle.
-     * @returns `this`
      */
     setCoordinates(coordinates: Coordinates): this {
         this.coordinates = coordinates;
@@ -219,31 +295,26 @@ export class ImageSource extends Evented implements Source {
         // render data
         this.tileID = getCoordinatesCenterTileID(cornerCoords);
 
+        // Compute tiles overlapping with the image. We need to know for which
+        // terrain tiles we have to render the image.
+        this.terrainTileRanges = this._getOverlappingTileRanges(cornerCoords);
+
         // Constrain min/max zoom to our tile's zoom level in order to force
-        // SourceCache to request this tile (no matter what the map's zoom
+        // TileManager to request this tile (no matter what the map's zoom
         // level)
         this.minzoom = this.maxzoom = this.tileID.z;
 
         // Transform the corner coordinates into the coordinate space of our
         // tile.
-        const tileCoords = cornerCoords.map((coord) => this.tileID.getTilePoint(coord)._round());
+        this.tileCoords = cornerCoords.map((coord) => this.tileID.getTilePoint(coord)._round());
+        this.perspectiveTransform = calculateRasterPerspectiveTransform(this.tileCoords);
+        this.flippedWindingOrder = hasWrongWindingOrder(this.tileCoords);
 
-        this._boundsArray = new RasterBoundsArray();
-        this._boundsArray.emplaceBack(tileCoords[0].x, tileCoords[0].y, 0, 0);
-        this._boundsArray.emplaceBack(tileCoords[1].x, tileCoords[1].y, EXTENT, 0);
-        this._boundsArray.emplaceBack(tileCoords[3].x, tileCoords[3].y, 0, EXTENT);
-        this._boundsArray.emplaceBack(tileCoords[2].x, tileCoords[2].y, EXTENT, EXTENT);
-
-        if (this.boundsBuffer) {
-            this.boundsBuffer.destroy();
-            delete this.boundsBuffer;
-        }
-
-        this.fire(new Event('data', {dataType: 'source', sourceDataType: 'content'}));
+        this.fire(new MapSourceDataEvent('data', {sourceDataType: 'content'}));
         return this;
     }
 
-    prepare() {
+    prepare(): void {
         if (Object.keys(this.tiles).length === 0 || !this.image) {
             return;
         }
@@ -251,18 +322,14 @@ export class ImageSource extends Evented implements Source {
         const context = this.map.painter.context;
         const gl = context.gl;
 
-        if (!this.boundsBuffer) {
-            this.boundsBuffer = context.createVertexBuffer(this._boundsArray, rasterBoundsAttributes.members);
-        }
-
-        if (!this.boundsSegments) {
-            this.boundsSegments = SegmentVector.simpleSegment(0, 0, 4, 2);
-        }
-
         if (!this.texture) {
             this.texture = new Texture(context, this.image, gl.RGBA);
             this.texture.bind(gl.LINEAR, gl.CLAMP_TO_EDGE);
+        } else if (this._imageDirty) {
+            this.texture.update(this.image);
+            this.texture.bind(gl.LINEAR, gl.CLAMP_TO_EDGE);
         }
+        this._imageDirty = false;
 
         let newTilesLoaded = false;
         for (const w in this.tiles) {
@@ -275,7 +342,7 @@ export class ImageSource extends Evented implements Source {
         }
 
         if (newTilesLoaded) {
-            this.fire(new Event('data', {dataType: 'source', sourceDataType: 'idle', sourceId: this.id}));
+            this.fire(new MapSourceDataEvent('data', {sourceDataType: 'idle', sourceId: this.id}));
         }
     }
 
@@ -286,7 +353,7 @@ export class ImageSource extends Evented implements Source {
         // `errored` to indicate that we have no data for it.
         // If the world wraps, we may have multiple "wrapped" copies of the
         // single tile.
-        if (this.tileID && this.tileID.equals(tile.tileID.canonical)) {
+        if (this.tileID?.equals(tile.tileID.canonical)) {
             this.tiles[String(tile.tileID.wrap)] = tile;
             tile.buckets = {};
         } else {
@@ -305,6 +372,44 @@ export class ImageSource extends Evented implements Source {
     hasTransition() {
         return false;
     }
+
+    /**
+     * Given a list of coordinates, determine overlapping tile ranges for all zoom levels.
+     *
+     * @returns Overlapping tile ranges for all zoom levels.
+     * @internal
+     */
+    private _getOverlappingTileRanges(
+        coords: MercatorCoordinate[]
+    ): {[zoom: string]: CanonicalTileRange} {
+        const {minX, minY, maxX, maxY} = Bounds.fromPoints(coords);
+
+        const ranges: {[zoom: string]: CanonicalTileRange} = {};
+
+        for (let z = 0; z <= MAX_TILE_ZOOM; z++) {
+            const tilesAtZoom = Math.pow(2, z);
+            const minTileX = Math.floor(minX * tilesAtZoom);
+            const minTileY = Math.floor(minY * tilesAtZoom);
+            const maxTileX = Math.floor(maxX * tilesAtZoom);
+            const maxTileY = Math.floor(maxY * tilesAtZoom);
+
+            const minTileXWrapped = ((minTileX % tilesAtZoom) + tilesAtZoom) % tilesAtZoom;
+            const maxTileXWrapped = maxTileX % tilesAtZoom;
+            const minWrap = Math.floor(minTileX / tilesAtZoom);
+            const maxWrap = Math.floor(maxTileX / tilesAtZoom);
+
+            ranges[z] = {
+                minWrap,
+                maxWrap,
+                minTileXWrapped,
+                maxTileXWrapped,
+                minTileY,
+                maxTileY
+            };
+        }
+
+        return ranges;
+    }
 }
 
 /**
@@ -313,27 +418,116 @@ export class ImageSource extends Evented implements Source {
  * @returns centerpoint
  * @internal
  */
-export function getCoordinatesCenterTileID(coords: Array<MercatorCoordinate>) {
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
+export function getCoordinatesCenterTileID(coords: MercatorCoordinate[]): CanonicalTileID {
+    const bounds = Bounds.fromPoints(coords);
 
-    for (const coord of coords) {
-        minX = Math.min(minX, coord.x);
-        minY = Math.min(minY, coord.y);
-        maxX = Math.max(maxX, coord.x);
-        maxY = Math.max(maxY, coord.y);
-    }
-
-    const dx = maxX - minX;
-    const dy = maxY - minY;
+    const dx = bounds.width();
+    const dy = bounds.height();
     const dMax = Math.max(dx, dy);
     const zoom = Math.max(0, Math.floor(-Math.log(dMax) / Math.LN2));
     const tilesAtZoom = Math.pow(2, zoom);
 
     return new CanonicalTileID(
         zoom,
-        Math.floor((minX + maxX) / 2 * tilesAtZoom),
-        Math.floor((minY + maxY) / 2 * tilesAtZoom));
+        Math.floor((bounds.minX + bounds.maxX) / 2 * tilesAtZoom),
+        Math.floor((bounds.minY + bounds.maxY) / 2 * tilesAtZoom));
+}
+
+function hasWrongWindingOrder(coords: Point[]) {
+    const e0x = coords[1].x - coords[0].x;
+    const e0y = coords[1].y - coords[0].y;
+    const e1x = coords[2].x - coords[0].x;
+    const e1y = coords[2].y - coords[0].y;
+
+    const crossProduct = e0x * e1y - e0y * e1x;
+
+    return crossProduct < 0;
+}
+
+const perspectiveEpsilon = Number.EPSILON;
+// Allows for accumulated rounding error in the three-term homogeneous dot products.
+const perspectiveErrorFactor = 8;
+
+/**
+ * Calculates the inverse-homography denominator used to sample non-affine
+ * image-source texture coordinates. Image source tile coordinates are rounded
+ * to integers before this runs, so singularity checks use exact zero or
+ * Number.EPSILON scaled to the corner denominators.
+ *
+ * Based on Paul S. Heckbert, "Fundamentals of Texture Mapping and Image
+ * Warping", UCB/CSD-89-516, 1989, section 2.2.3 and appendix A.2.
+ *
+ * @see https://www2.eecs.berkeley.edu/Pubs/TechRpts/1989/5504.html
+ * @see https://www.cs.cmu.edu/~ph/texfund/texfund.pdf
+ */
+function calculateRasterPerspectiveTransform(cornerCoords: Point[]): RasterPerspectiveTransform {
+    if (isParallelogram(cornerCoords)) {
+        return identityPerspectiveTransform;
+    }
+
+    const [topLeft, topRight, bottomRight, bottomLeft] = cornerCoords;
+    const sx = topLeft.x - topRight.x + bottomRight.x - bottomLeft.x;
+    const sy = topLeft.y - topRight.y + bottomRight.y - bottomLeft.y;
+    const dx1 = topRight.x - bottomRight.x;
+    const dy1 = topRight.y - bottomRight.y;
+    const dx2 = bottomLeft.x - bottomRight.x;
+    const dy2 = bottomLeft.y - bottomRight.y;
+    const basis: mat2 = [dx1, dy1, dx2, dy2];
+    const determinant = mat2.determinant(basis);
+
+    if (Math.abs(determinant) < perspectiveEpsilon) {
+        return identityPerspectiveTransform;
+    }
+
+    const perspectiveX = (sx * dy2 - dx2 * sy) / determinant;
+    const perspectiveY = (dx1 * sy - sx * dy1) / determinant;
+
+    // A finite image of the unit square has positive homogeneous denominators
+    // at all four corners after normalizing the top-left denominator to one.
+    const forwardDenominators = [1, 1 + perspectiveX, 1 + perspectiveX + perspectiveY, 1 + perspectiveY];
+    const forwardDenominatorScale = Math.max(...forwardDenominators.map(value => Math.abs(value)));
+    const hasInvalidForwardDenominator = forwardDenominators.some(value =>
+        !Number.isFinite(value) || value <= perspectiveErrorFactor * perspectiveEpsilon * forwardDenominatorScale);
+    if (!Number.isFinite(forwardDenominatorScale) || forwardDenominatorScale === 0 || hasInvalidForwardDenominator) {
+        return identityPerspectiveTransform;
+    }
+
+    const a = topRight.x - topLeft.x + perspectiveX * topRight.x;
+    const b = bottomLeft.x - topLeft.x + perspectiveY * bottomLeft.x;
+    const d = topRight.y - topLeft.y + perspectiveX * topRight.y;
+    const e = bottomLeft.y - topLeft.y + perspectiveY * bottomLeft.y;
+    const inverseDenominator: RasterPerspectiveTransform = [0, 0, 0];
+    vec3.cross(inverseDenominator, [a, d, perspectiveX], [b, e, perspectiveY]);
+    const normalizationScale = Math.max(...inverseDenominator.map(value => Math.abs(value)));
+    const cornerDenominators = cornerCoords.map(({x, y}) =>
+        vec3.dot(inverseDenominator, [x, y, 1]));
+    const cornerDenominatorErrors = cornerCoords.map(({x, y}) =>
+        perspectiveErrorFactor * perspectiveEpsilon * (
+            Math.abs(inverseDenominator[0] * x) +
+            Math.abs(inverseDenominator[1] * y) +
+            Math.abs(inverseDenominator[2])));
+    const denominatorScale = Math.max(...cornerDenominators.map(value => Math.abs(value)));
+    const denominatorSign = Math.sign(cornerDenominators[0]);
+
+    // The denominator is affine within each rendered triangle. Reject a
+    // transform that reaches or crosses zero anywhere inside the quad.
+    const hasInvalidDenominator = cornerDenominators.some((value, index) =>
+        !Number.isFinite(value) ||
+        Math.abs(value) <= Math.max(perspectiveEpsilon * denominatorScale, cornerDenominatorErrors[index]) ||
+        Math.sign(value) !== denominatorSign);
+    if (!Number.isFinite(normalizationScale) || normalizationScale === 0 || !Number.isFinite(denominatorScale) ||
+        denominatorScale === 0 || hasInvalidDenominator) {
+        return identityPerspectiveTransform;
+    }
+
+    // The denominator is homogeneous, so normalize by its largest coefficient
+    // instead of assuming that its constant coefficient is nonzero.
+    const transform = inverseDenominator.map(value => value / normalizationScale) as RasterPerspectiveTransform;
+    return transform.every(Number.isFinite) ? transform : identityPerspectiveTransform;
+}
+
+function isParallelogram(cornerCoords: Point[]) {
+    const [tl, tr, br, bl] = cornerCoords;
+    return Math.abs(tl.x + br.x - tr.x - bl.x) < perspectiveEpsilon &&
+        Math.abs(tl.y + br.y - tr.y - bl.y) < perspectiveEpsilon;
 }

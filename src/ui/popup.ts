@@ -1,36 +1,45 @@
-import {extend} from '../util/util';
-import {Event, Evented} from '../util/evented';
-import {MapMouseEvent} from '../ui/events';
-import {DOM} from '../util/dom';
-import {LngLat} from '../geo/lng_lat';
+import {extend} from '../util/util.ts';
+import {Event, Evented} from '../util/evented.ts';
+import {DOM} from '../util/dom.ts';
+import {LngLat} from '../geo/lng_lat.ts';
+import {smartWrap} from '../util/smart_wrap.ts';
+import {anchorTranslate, applyAnchorClass} from './anchor.ts';
 import Point from '@mapbox/point-geometry';
-import {smartWrap} from '../util/smart_wrap';
-import {anchorTranslate, applyAnchorClass} from './anchor';
 
-import type {PositionAnchor} from './anchor';
-import type {Map} from './map';
-import type {LngLatLike} from '../geo/lng_lat';
-import type {PointLike} from './camera';
+import type {MapLibreEvent, MapMouseEvent} from './events.ts';
+import type {PositionAnchor} from './anchor.ts';
+import type {Map} from './map.ts';
+import type {LngLatLike} from '../geo/lng_lat.ts';
+import type {PointLike} from './camera.ts';
+import type {PaddingOptions} from '../geo/edge_insets.ts';
 
 const defaultOptions = {
     closeButton: true,
     closeOnClick: true,
     focusAfterOpen: true,
     className: '',
-    maxWidth: '240px'
+    maxWidth: '240px',
+    subpixelPositioning: false,
+    locationOccludedOpacity: undefined,
+    padding: undefined,
 };
 
 /**
  * A pixel offset specified as:
- * - a single number specifying a distance from the location
- * - a {@link PointLike} specifying a constant offset
- * - an object of {@link Point}s specifying an offset for each anchor position
+ *
+ * - A single number specifying a distance from the location
+ * - A {@link PointLike} specifying a constant offset
+ * - An object of {@link PointLike}s specifying an offset for each anchor position
+ *
  * Negative offsets indicate left and up.
  */
 export type Offset = number | PointLike | {
     [_ in PositionAnchor]: PointLike;
 };
 
+/**
+ * The {@link Popup} options object
+ */
 export type PopupOptions = {
     /**
      * If `true`, a close button will appear in the top right corner of the popup.
@@ -54,7 +63,7 @@ export type PopupOptions = {
     focusAfterOpen?: boolean;
     /**
      * A string indicating the part of the Popup that should
-     * be positioned closest to the coordinate set via {@link Popup#setLngLat}.
+     * be positioned closest to the coordinate set via {@link Popup.setLngLat}.
      * Options are `'center'`, `'top'`, `'bottom'`, `'left'`, `'right'`, `'top-left'`,
      * `'top-right'`, `'bottom-left'`, and `'bottom-right'`. If unset the anchor will be
      * dynamically set to ensure the popup falls within the map container with a preference
@@ -76,6 +85,25 @@ export type PopupOptions = {
      * @defaultValue '240px'
      */
     maxWidth?: string;
+    /**
+     * If `true`, rounding is disabled for placement of the popup, allowing for
+     * subpixel positioning and smoother movement when the popup is translated.
+     * @defaultValue false
+     */
+    subpixelPositioning?: boolean;
+    /**
+     * Optional opacity when the location is behind the globe.
+     * Note that if a number is provided, it will be converted to a string.
+     * @defaultValue undefined
+     */
+    locationOccludedOpacity?: number | string;
+    /**
+     * A pixel padding applied to the popup's positioning constraints.
+     * The popup will be positioned to avoid being placed within this padding area
+     * from the edges of the map container.
+     * @defaultValue undefined
+     */
+    padding?: PaddingOptions;
 };
 
 const focusQuerySelector = [
@@ -89,6 +117,36 @@ const focusQuerySelector = [
 ].join(', ');
 
 /**
+ * The event class for popup events (`open` and `close`).
+ *
+ * @group Event Related
+ */
+export class PopupEvent extends Event {
+    type: keyof PopupEventType;
+    /**
+     * The `Popup` object that fired the event.
+     */
+    target: Popup;
+}
+
+/**
+ * `PopupEventType` - a mapping between the popup event name and the event value.
+ * These events are used with the {@link Popup.on} method.
+ *
+ * @group Event Related
+ */
+export type PopupEventType = {
+    /**
+     * Fired when the popup is opened manually or programmatically.
+     */
+    open: PopupEvent;
+    /**
+     * Fired when the popup is closed manually or programmatically.
+     */
+    close: PopupEvent;
+};
+
+/**
  * A popup component.
  *
  * @group Markers and Controls
@@ -97,10 +155,10 @@ const focusQuerySelector = [
  * @example
  * Create a popup
  * ```ts
- * let popup = new maplibregl.Popup();
+ * let popup = new Popup();
  * // Set an event listener that will fire
  * // any time the popup is opened
- * popup.on('open', function(){
+ * popup.on('open', () => {
  *   console.log('popup was opened');
  * });
  * ```
@@ -108,10 +166,10 @@ const focusQuerySelector = [
  * @example
  * Create a popup
  * ```ts
- * let popup = new maplibregl.Popup();
+ * let popup = new Popup();
  * // Set an event listener that will fire
  * // any time the popup is closed
- * popup.on('close', function(){
+ * popup.on('close', () => {
  *   console.log('popup was closed');
  * });
  * ```
@@ -129,24 +187,25 @@ const focusQuerySelector = [
  *  'left': [markerRadius, (markerHeight - markerRadius) * -1],
  *  'right': [-markerRadius, (markerHeight - markerRadius) * -1]
  *  };
- * let popup = new maplibregl.Popup({offset: popupOffsets, className: 'my-class'})
+ * let popup = new Popup({offset: popupOffsets, className: 'my-class'})
  *   .setLngLat(e.lngLat)
  *   .setHTML("<h1>Hello World!</h1>")
  *   .setMaxWidth("300px")
  *   .addTo(map);
  * ```
- * @see [Display a popup](https://maplibre.org/maplibre-gl-js/docs/examples/popup/)
- * @see [Display a popup on hover](https://maplibre.org/maplibre-gl-js/docs/examples/popup-on-hover/)
- * @see [Display a popup on click](https://maplibre.org/maplibre-gl-js/docs/examples/popup-on-click/)
- * @see [Attach a popup to a marker instance](https://maplibre.org/maplibre-gl-js/docs/examples/set-popup/)
+ * @see [Display a popup](https://maplibre.org/maplibre-gl-js/docs/examples/display-a-popup/)
+ * @see [Display a popup on hover](https://maplibre.org/maplibre-gl-js/docs/examples/display-a-popup-on-hover/)
+ * @see [Display a popup on click](https://maplibre.org/maplibre-gl-js/docs/examples/display-a-popup-on-click/)
+ * @see [Attach a popup to a marker instance](https://maplibre.org/maplibre-gl-js/docs/examples/attach-a-popup-to-a-marker-instance/)
+ * @see [Show polygon information on click](https://maplibre.org/maplibre-gl-js/docs/examples/show-polygon-information-on-click/)
  *
- * ### Events
+ * ## Events
  *
- * @event `open` Fired when the popup is opened manually or programmatically. `popup` object that was opened
+ * **Event** `open` of type {@link PopupEvent} will be fired when the popup is opened manually or programmatically.
  *
- * @event `close` Fired when the popup is closed manually or programmatically. `popup` object that was closed
+ * **Event** `close` of type {@link PopupEvent} will be fired when the popup is closed manually or programmatically.
  */
-export class Popup extends Evented {
+export class Popup extends Evented<PopupEventType> {
     _map: Map;
     options: PopupOptions;
     _content: HTMLElement;
@@ -156,7 +215,11 @@ export class Popup extends Evented {
     _lngLat: LngLat;
     _trackPointer: boolean;
     _pos: Point;
+    _flatPos: Point;
 
+    /**
+     * @param options - the options
+     */
     constructor(options?: PopupOptions) {
         super();
         this.options = extend(Object.create(defaultOptions), options);
@@ -166,18 +229,17 @@ export class Popup extends Evented {
      * Adds the popup to a map.
      *
      * @param map - The MapLibre GL JS map to add the popup to.
-     * @returns `this`
      * @example
      * ```ts
-     * new maplibregl.Popup()
+     * new Popup()
      *   .setLngLat([0, 0])
      *   .setHTML("<h1>Null Island</h1>")
      *   .addTo(map);
      * ```
-     * @see [Display a popup](https://maplibre.org/maplibre-gl-js/docs/examples/popup/)
-     * @see [Display a popup on hover](https://maplibre.org/maplibre-gl-js/docs/examples/popup-on-hover/)
-     * @see [Display a popup on click](https://maplibre.org/maplibre-gl-js/docs/examples/popup-on-click/)
-     * @see [Show polygon information on click](https://maplibre.org/maplibre-gl-js/docs/examples/polygon-popup-on-click/)
+     * @see [Display a popup](https://maplibre.org/maplibre-gl-js/docs/examples/display-a-popup/)
+     * @see [Display a popup on hover](https://maplibre.org/maplibre-gl-js/docs/examples/display-a-popup-on-hover/)
+     * @see [Display a popup on click](https://maplibre.org/maplibre-gl-js/docs/examples/display-a-popup-on-click/)
+     * @see [Show polygon information on click](https://maplibre.org/maplibre-gl-js/docs/examples/show-polygon-information-on-click/)
      */
     addTo(map: Map): this {
         if (this._map) this.remove();
@@ -192,12 +254,14 @@ export class Popup extends Evented {
         }
 
         this._map.on('remove', this.remove);
+        this._map.on('terrain', this._update);
+        this._map.on('projectiontransition', this._update);
         this._update();
         this._focusFirstElement();
 
         if (this._trackPointer) {
-            this._map.on('mousemove', this._onMouseMove);
-            this._map.on('mouseup', this._onMouseUp);
+            this._map.on('mousemove', this._update);
+            this._map.on('mouseup', this._update);
             if (this._container) {
                 this._container.classList.add('maplibregl-popup-track-pointer');
             }
@@ -206,15 +270,29 @@ export class Popup extends Evented {
             this._map.on('move', this._update);
         }
 
-        this.fire(new Event('open'));
+        this.fire(new PopupEvent('open'));
 
         return this;
     }
 
     /**
+     * Add opacity to popup if in globe projection and location is behind view
+     */
+    _updateOpacity = (): void => {
+        if (this.options.locationOccludedOpacity === undefined) {
+            return;
+        }
+        if (this._map._camera.transform.isLocationOccluded(this.getLngLat())) {
+            this._container.style.opacity = `${this.options.locationOccludedOpacity}`;
+        } else {
+            this._container.style.opacity = '';
+        }
+    };
+
+    /**
      * @returns `true` if the popup is open, `false` if it is closed.
      */
-    isOpen() {
+    isOpen(): boolean {
         return !!this._map;
     }
 
@@ -223,18 +301,17 @@ export class Popup extends Evented {
      *
      * @example
      * ```ts
-     * let popup = new maplibregl.Popup().addTo(map);
+     * let popup = new Popup().addTo(map);
      * popup.remove();
      * ```
-     * @returns `this`
      */
     remove = (): this => {
         if (this._content) {
-            DOM.remove(this._content);
+            this._content.remove();
         }
 
         if (this._container) {
-            DOM.remove(this._container);
+            this._container.remove();
             delete this._container;
         }
 
@@ -243,14 +320,15 @@ export class Popup extends Evented {
             this._map.off('move', this._onClose);
             this._map.off('click', this._onClose);
             this._map.off('remove', this.remove);
-            this._map.off('mousemove', this._onMouseMove);
-            this._map.off('mouseup', this._onMouseUp);
-            this._map.off('drag', this._onDrag);
+            this._map.off('terrain', this._update);
+            this._map.off('projectiontransition', this._update);
+            this._map.off('mousemove', this._update);
+            this._map.off('mouseup', this._update);
+            this._map.off('drag', this._update);
             this._map._canvasContainer.classList.remove('maplibregl-track-pointer');
             delete this._map;
+            this.fire(new PopupEvent('close'));
         }
-
-        this.fire(new Event('close'));
 
         return this;
     };
@@ -272,11 +350,11 @@ export class Popup extends Evented {
      * Sets the geographical location of the popup's anchor, and moves the popup to it. Replaces trackPointer() behavior.
      *
      * @param lnglat - The geographical location to set as the popup's anchor.
-     * @returns `this`
      */
     setLngLat(lnglat: LngLatLike): this {
         this._lngLat = LngLat.convert(lnglat);
         this._pos = null;
+        this._flatPos = null;
 
         this._trackPointer = false;
 
@@ -284,7 +362,7 @@ export class Popup extends Evented {
 
         if (this._map) {
             this._map.on('move', this._update);
-            this._map.off('mousemove', this._onMouseMove);
+            this._map.off('mousemove', this._update);
             if (this._container) {
                 this._container.classList.remove('maplibregl-popup-track-pointer');
             }
@@ -299,21 +377,21 @@ export class Popup extends Evented {
      * For most use cases, set `closeOnClick` and `closeButton` to `false`.
      * @example
      * ```ts
-     * let popup = new maplibregl.Popup({ closeOnClick: false, closeButton: false })
+     * let popup = new Popup({ closeOnClick: false, closeButton: false })
      *   .setHTML("<h1>Hello World!</h1>")
      *   .trackPointer()
      *   .addTo(map);
      * ```
-     * @returns `this`
      */
     trackPointer(): this {
         this._trackPointer = true;
         this._pos = null;
+        this._flatPos = null;
         this._update();
         if (this._map) {
             this._map.off('move', this._update);
-            this._map.on('mousemove', this._onMouseMove);
-            this._map.on('drag', this._onDrag);
+            this._map.on('mousemove', this._update);
+            this._map.on('drag', this._update);
             if (this._container) {
                 this._container.classList.add('maplibregl-popup-track-pointer');
             }
@@ -329,7 +407,7 @@ export class Popup extends Evented {
      * @example
      * Change the `Popup` element's font size
      * ```ts
-     * let popup = new maplibregl.Popup()
+     * let popup = new Popup()
      *   .setLngLat([-96, 37.8])
      *   .setHTML("<p>Hello World!</p>")
      *   .addTo(map);
@@ -350,10 +428,9 @@ export class Popup extends Evented {
      * if the popup content is user-provided.
      *
      * @param text - Textual content for the popup.
-     * @returns `this`
      * @example
      * ```ts
-     * let popup = new maplibregl.Popup()
+     * let popup = new Popup()
      *   .setLngLat(e.lngLat)
      *   .setText('Hello, world!')
      *   .addTo(map);
@@ -367,27 +444,26 @@ export class Popup extends Evented {
      * Sets the popup's content to the HTML provided as a string.
      *
      * This method does not perform HTML filtering or sanitization, and must be
-     * used only with trusted content. Consider {@link Popup#setText} if
+     * used only with trusted content. Consider {@link Popup.setText} if
      * the content is an untrusted text string.
      *
      * @param html - A string representing HTML content for the popup.
-     * @returns `this`
      * @example
      * ```ts
-     * let popup = new maplibregl.Popup()
+     * let popup = new Popup()
      *   .setLngLat(e.lngLat)
      *   .setHTML("<h1>Hello World!</h1>")
      *   .addTo(map);
      * ```
-     * @see [Display a popup](https://maplibre.org/maplibre-gl-js/docs/examples/popup/)
-     * @see [Display a popup on hover](https://maplibre.org/maplibre-gl-js/docs/examples/popup-on-hover/)
-     * @see [Display a popup on click](https://maplibre.org/maplibre-gl-js/docs/examples/popup-on-click/)
-     * @see [Attach a popup to a marker instance](https://maplibre.org/maplibre-gl-js/docs/examples/set-popup/)
+     * @see [Display a popup](https://maplibre.org/maplibre-gl-js/docs/examples/display-a-popup/)
+     * @see [Display a popup on hover](https://maplibre.org/maplibre-gl-js/docs/examples/display-a-popup-on-hover/)
+     * @see [Display a popup on click](https://maplibre.org/maplibre-gl-js/docs/examples/display-a-popup-on-click/)
+     * @see [Attach a popup to a marker instance](https://maplibre.org/maplibre-gl-js/docs/examples/attach-a-popup-to-a-marker-instance/)
      */
     setHTML(html: string): this {
         const frag = document.createDocumentFragment();
         const temp = document.createElement('body');
-        let child;
+        let child: ChildNode;
         temp.innerHTML = html;
         while (true) {
             child = temp.firstChild;
@@ -412,7 +488,6 @@ export class Popup extends Evented {
      * Available values can be found here: https://developer.mozilla.org/en-US/docs/Web/CSS/max-width
      *
      * @param maxWidth - A string representing the value for the maximum width.
-     * @returns `this`
      */
     setMaxWidth(maxWidth: string): this {
         this.options.maxWidth = maxWidth;
@@ -424,13 +499,12 @@ export class Popup extends Evented {
      * Sets the popup's content to the element provided as a DOM node.
      *
      * @param htmlNode - A DOM node to be used as content for the popup.
-     * @returns `this`
      * @example
      * Create an element with the popup content
      * ```ts
      * let div = document.createElement('div');
      * div.innerHTML = 'Hello, world!';
-     * let popup = new maplibregl.Popup()
+     * let popup = new Popup()
      *   .setLngLat(e.lngLat)
      *   .setDOMContent(div)
      *   .addTo(map);
@@ -463,14 +537,15 @@ export class Popup extends Evented {
      *
      * @example
      * ```ts
-     * let popup = new maplibregl.Popup()
+     * let popup = new Popup()
      * popup.addClassName('some-class')
      * ```
      */
-    addClassName(className: string) {
+    addClassName(className: string): this {
         if (this._container) {
             this._container.classList.add(className);
         }
+        return this;
     }
 
     /**
@@ -480,21 +555,21 @@ export class Popup extends Evented {
      *
      * @example
      * ```ts
-     * let popup = new maplibregl.Popup()
+     * let popup = new Popup()
      * popup.removeClassName('some-class')
      * ```
      */
-    removeClassName(className: string) {
+    removeClassName(className: string): this {
         if (this._container) {
             this._container.classList.remove(className);
         }
+        return this;
     }
 
     /**
      * Sets the popup's offset.
      *
      * @param offset - Sets the popup's offset.
-     * @returns `this`
      */
     setOffset (offset?: Offset): this {
         this.options.offset = offset;
@@ -511,7 +586,7 @@ export class Popup extends Evented {
      *
      * @example
      * ```ts
-     * let popup = new maplibregl.Popup()
+     * let popup = new Popup()
      * popup.toggleClassName('toggleClass')
      * ```
      */
@@ -521,29 +596,46 @@ export class Popup extends Evented {
         }
     }
 
-    _createCloseButton() {
+    /**
+     * Set the option to allow subpixel positioning of the popup by passing a boolean
+     *
+     * @param value - When boolean is true, subpixel positioning is enabled for the popup.
+     *
+     * @example
+     * ```ts
+     * let popup = new Popup()
+     * popup.setSubpixelPositioning(true);
+     * ```
+     */
+    setSubpixelPositioning(value: boolean): void {
+        this.options.subpixelPositioning = value;
+    }
+
+    /**
+     * Sets the popup's padding constraints for positioning.
+     *
+     * @param padding - The padding to apply as a {@link PaddingOptions} object.
+     * @example
+     * ```ts
+     * popup.setPadding({ top: 10, right: 20, bottom: 30, left: 40 });
+     * ```
+     */
+    setPadding(padding?: PaddingOptions): void {
+        this.options.padding = padding;
+        this._update();
+    }
+
+    _createCloseButton(): void {
         if (this.options.closeButton) {
             this._closeButton = DOM.create('button', 'maplibregl-popup-close-button', this._content);
             this._closeButton.type = 'button';
-            this._closeButton.setAttribute('aria-label', 'Close popup');
             this._closeButton.innerHTML = '&#215;';
             this._closeButton.addEventListener('click', this._onClose);
         }
     }
 
-    _onMouseUp = (event: MapMouseEvent) => {
-        this._update(event.point);
-    };
-
-    _onMouseMove = (event: MapMouseEvent) => {
-        this._update(event.point);
-    };
-
-    _onDrag = (event: MapMouseEvent) => {
-        this._update(event.point);
-    };
-
-    _update = (cursor?: Point) => {
+    _update = (event?: MapLibreEvent | MapMouseEvent): void => {
+        
         const hasPosition = this._lngLat || this._trackPointer;
 
         if (!this._map || !hasPosition || !this._content) { return; }
@@ -558,6 +650,10 @@ export class Popup extends Evented {
                 }
             }
 
+            if (this._closeButton) {
+                this._closeButton.setAttribute('aria-label', this._map._getUIString('Popup.Close'));
+            }
+
             if (this._trackPointer) {
                 this._container.classList.add('maplibregl-popup-track-pointer');
             }
@@ -567,13 +663,19 @@ export class Popup extends Evented {
             this._container.style.maxWidth = this.options.maxWidth;
         }
 
-        if (this._map.transform.renderWorldCopies && !this._trackPointer) {
-            this._lngLat = smartWrap(this._lngLat, this._pos, this._map.transform);
-        }
+        this._lngLat = smartWrap(this._lngLat, this._flatPos, this._map._camera.transform, this._trackPointer);
 
+        let cursor: Point;
+        if (event && 'point' in event && event.point) {
+            cursor = event.point;
+        }
         if (this._trackPointer && !cursor) return;
 
-        const pos = this._pos = this._trackPointer && cursor ? cursor : this._map.project(this._lngLat);
+        const pos = this._flatPos = this._pos = this._trackPointer && cursor ? cursor : this._map.project(this._lngLat);
+        if (this._map.terrain) {
+            // flat position is saved because smartWrap needs non-elevated points
+            this._flatPos = this._trackPointer && cursor ? cursor : this._map._camera.transform.locationToScreenPoint(this._lngLat);
+        }
 
         let anchor = this.options.anchor;
         const offset = normalizeOffset(this.options.offset);
@@ -581,19 +683,20 @@ export class Popup extends Evented {
         if (!anchor) {
             const width = this._container.offsetWidth;
             const height = this._container.offsetHeight;
-            let anchorComponents;
+            const padding = normalizePadding(this.options.padding);
+            let anchorComponents: string[];
 
-            if (pos.y + offset.bottom.y < height) {
+            if (pos.y + offset.bottom.y < height + padding.top) {
                 anchorComponents = ['top'];
-            } else if (pos.y > this._map.transform.height - height) {
+            } else if (pos.y > this._map._camera.transform.height - height - padding.bottom) {
                 anchorComponents = ['bottom'];
             } else {
                 anchorComponents = [];
             }
 
-            if (pos.x < width / 2) {
+            if (pos.x < width / 2 + padding.left) {
                 anchorComponents.push('left');
-            } else if (pos.x > this._map.transform.width - width / 2) {
+            } else if (pos.x > this._map._camera.transform.width - width / 2 - padding.right) {
                 anchorComponents.push('right');
             }
 
@@ -604,20 +707,27 @@ export class Popup extends Evented {
             }
         }
 
-        const offsetedPos = pos.add(offset[anchor]).round();
-        DOM.setTransform(this._container, `${anchorTranslate[anchor]} translate(${offsetedPos.x}px,${offsetedPos.y}px)`);
+        let offsetedPos = pos.add(offset[anchor]);
+
+        if (!this.options.subpixelPositioning) {
+            offsetedPos = offsetedPos.round();
+        }
+
+        this._container.style.transform = `${anchorTranslate[anchor]} translate(${offsetedPos.x}px,${offsetedPos.y}px)`;
         applyAnchorClass(this._container, anchor, 'popup');
+
+        this._updateOpacity();
     };
 
-    _focusFirstElement() {
+    _focusFirstElement(): void {
         if (!this.options.focusAfterOpen || !this._container) return;
 
-        const firstFocusable = this._container.querySelector(focusQuerySelector) as HTMLElement;
+        const firstFocusable = this._container.querySelector<HTMLElement>(focusQuerySelector);
 
         if (firstFocusable) firstFocusable.focus();
     }
 
-    _onClose = () => {
+    _onClose = (): void => {
         this.remove();
     };
 }
@@ -670,4 +780,17 @@ function normalizeOffset(offset?: Offset | null) {
             'right': Point.convert(offset['right'] || [0, 0])
         };
     }
+}
+
+function normalizePadding(padding?: PaddingOptions | null): {top: number; right: number; bottom: number; left: number} {
+    if (!padding) {
+        return {top: 0, right: 0, bottom: 0, left: 0};
+    }
+
+    return {
+        top: padding.top ?? 0,
+        right: padding.right ?? 0,
+        bottom: padding.bottom ?? 0,
+        left: padding.left ?? 0
+    };
 }

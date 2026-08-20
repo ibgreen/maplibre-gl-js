@@ -1,45 +1,45 @@
-import {Event, ErrorEvent, Evented} from '../util/evented';
-import {StyleLayer} from './style_layer';
-import {createStyleLayer} from './create_style_layer';
-import {loadSprite} from './load_sprite';
-import {ImageManager} from '../render/image_manager';
-import {GlyphManager} from '../render/glyph_manager';
-import {Light} from './light';
-import {LineAtlas} from '../render/line_atlas';
-import {pick, clone, extend, deepEqual, filterObject, mapObject} from '../util/util';
-import {coerceSpriteToArray} from '../util/style';
-import {getJSON, getReferrer} from '../util/ajax';
-import {ResourceType} from '../util/request_manager';
-import {browser} from '../util/browser';
-import {Dispatcher} from '../util/dispatcher';
-import {validateStyle, emitValidationErrors as _emitValidationErrors} from './validate_style';
-import {Source} from '../source/source';
-import {QueryRenderedFeaturesOptions, QuerySourceFeatureOptions, queryRenderedFeatures, queryRenderedSymbols, querySourceFeatures} from '../source/query_features';
-import {SourceCache} from '../source/source_cache';
-import {GeoJSONSource} from '../source/geojson_source';
-import {latest as styleSpec, derefLayers as deref, emptyStyle, diff as diffStyles, operations as diffOperations} from '@maplibre/maplibre-gl-style-spec';
-import {getGlobalWorkerPool} from '../util/global_worker_pool';
-import {rtlMainThreadPluginFactory} from '../source/rtl_text_plugin_main_thread';
-import {PauseablePlacement} from './pauseable_placement';
-import {ZoomHistory} from './zoom_history';
-import {CrossTileSymbolIndex} from '../symbol/cross_tile_symbol_index';
-import {validateCustomStyleLayer} from './style_layer/custom_style_layer';
-import type {MapGeoJSONFeature} from '../util/vectortile_to_geojson';
+import {throwIfAborted} from '../util/abort_error.ts';
+import {ErrorEvent, Evented} from '../util/evented.ts';
+import {MapSourceDataEvent, MapStyleDataEvent, MapStyleLoadEvent, type MapEventType} from '../ui/events.ts';
+import {isRasterStyleLayer} from './style_layer/raster_style_layer.ts';
+import {createStyleLayer} from './create_style_layer.ts';
+import {loadSprite} from './load_sprite.ts';
+import {ImageManager, type MissingImageRequestHandler} from '../render/image_manager.ts';
+import {PatternAtlas} from '../render/pattern_atlas.ts';
+import {GlyphManager} from '../render/glyph_manager.ts';
+import {Light} from './light.ts';
+import {Sky} from './sky.ts';
+import {LineAtlas} from '../render/line_atlas.ts';
+import {clone, ensureError, extend, deepEqual, filterObject, mapObject} from '../util/util.ts';
+import {coerceSpriteToArray} from '../util/style.ts';
+import {getJSON, getReferrer} from '../util/ajax.ts';
+import {ResourceType} from '../util/request_manager.ts';
+import {browser} from '../util/browser.ts';
+import {now} from '../util/time_control.ts';
+import {Dispatcher} from '../util/dispatcher.ts';
+import {validateStyle, validateStyleAndEmit, validateAndEmit, emitValidationErrors, SPEC_SOURCE_TYPES} from './validate_style.ts';
+import {type QueryRenderedFeaturesOptions, type QueryRenderedFeaturesOptionsStrict, type QueryRenderedFeaturesResults, type QueryRenderedFeaturesResultsItem, type QuerySourceFeatureOptions, queryRenderedFeatures, queryRenderedSymbols, querySourceFeatures} from '../source/query_features.ts';
+import {TileManager} from '../tile/tile_manager.ts';
+import {derefLayers, emptyStyle, diff as diffStyles, type DiffCommand} from '@maplibre/maplibre-gl-style-spec';
+import {getGlobalWorkerPool} from '../util/global_worker_pool.ts';
+import {rtlMainThreadPluginFactory} from '../source/rtl_text_plugin_main_thread.ts';
+import {RTLPluginLoadedEventName} from '../source/rtl_text_plugin_status.ts';
+import {PauseablePlacement} from './pauseable_placement.ts';
+import {ZoomHistory} from './zoom_history.ts';
+import {CrossTileSymbolIndex} from '../symbol/cross_tile_symbol_index.ts';
+import {validateCustomStyleLayer} from './style_layer/custom_style_layer.ts';
 
-// We're skipping validation errors with the `source.canvas` identifier in order
-// to continue to allow canvas sources to be added at runtime/updated in
-// smart setStyle (see https://github.com/mapbox/mapbox-gl-js/pull/6424):
-const emitValidationErrors = (evented: Evented, errors?: ReadonlyArray<{
-    message: string;
-    identifier?: string;
-}> | null) =>
-    _emitValidationErrors(evented, errors && errors.filter(error => error.identifier !== 'source.canvas'));
+import type {Source} from '../source/source.ts';
+import type {GeoJSONSource} from '../source/geojson_source.ts';
+import type {StyleLayer} from './style_layer.ts';
+import type {MapGeoJSONFeature, GeoJSONFeature} from '../util/vectortile_to_geojson.ts';
+import type Point from '@mapbox/point-geometry';
 
-import type {Map} from '../ui/map';
-import type {Transform} from '../geo/transform';
-import type {StyleImage} from './style_image';
-import type {EvaluationParameters} from './evaluation_parameters';
-import type {Placement} from '../symbol/placement';
+import type {Map} from '../ui/map.ts';
+import type {IReadonlyTransform, ITransform} from '../geo/transform_interface.ts';
+import type {StyleImage} from './style_image.ts';
+import type {EvaluationParameters} from './evaluation_parameters.ts';
+import type {Placement} from '../symbol/placement.ts';
 import type {
     LayerSpecification,
     FilterSpecification,
@@ -47,35 +47,32 @@ import type {
     LightSpecification,
     SourceSpecification,
     SpriteSpecification,
+    DiffOperations,
+    ProjectionSpecification,
+    SkySpecification,
+    StateSpecification,
+    AllPaintProperties,
+    AllLayoutProperties,
+    FeatureState,
+    TransitionSpecification,
 } from '@maplibre/maplibre-gl-style-spec';
-import type {CustomLayerInterface} from './style_layer/custom_style_layer';
-import type {Validator} from './validate_style';
-import type {GetGlyphsParamerters, GetGlyphsResponse, GetImagesParamerters, GetImagesResponse} from '../util/actor_messages';
+import type {CanvasSourceSpecification} from '../source/canvas_source.ts';
+import type {CustomLayerInterface} from './style_layer/custom_style_layer.ts';
+import type {Validator} from './validate_style.ts';
+import {
+    type GetDashesParameters,
+    type GetDashesResponse,
+    MessageType,
+    type GetGlyphsParameters,
+    type GetGlyphsResponse,
+    type GetImagesParameters,
+    type GetImagesResponse
+} from '../util/actor_messages.ts';
+import {type Projection} from '../geo/projection/projection.ts';
+import {createProjectionFromName} from '../geo/projection/projection_factory.ts';
+import type {OverscaledTileID} from '../tile/tile_id.ts';
 
-const supportedDiffOperations = pick(diffOperations, [
-    'addLayer',
-    'removeLayer',
-    'setPaintProperty',
-    'setLayoutProperty',
-    'setFilter',
-    'addSource',
-    'removeSource',
-    'setLayerZoomRange',
-    'setLight',
-    'setTransition',
-    'setGeoJSONSourceData',
-    'setGlyphs',
-    'setSprite',
-]);
-
-const ignoredDiffOperations = pick(diffOperations, [
-    'setCenter',
-    'setZoom',
-    'setBearing',
-    'setPitch'
-]);
-
-const empty = emptyStyle() as StyleSpecification;
+const empty = emptyStyle();
 /**
  * A feature identifier that is bound to a source
  */
@@ -104,12 +101,12 @@ export type StyleOptions = {
     validate?: boolean;
     /**
      * Defines a CSS
-     * font-family for locally overriding generation of glyphs in the 'CJK Unified Ideographs', 'Hiragana', 'Katakana' and 'Hangul Syllables' ranges.
-     * In these ranges, font settings from the map's style will be ignored, except for font-weight keywords (light/regular/medium/bold).
+     * font-family for locally overriding generation of Chinese, Japanese, and Korean characters.
+     * For these characters, font settings from the map's style will be ignored, except for font-weight keywords (light/regular/medium/bold).
      * Set to `false`, to enable font settings from the map's style for these glyph ranges.
      * Forces a full update.
      */
-    localIdeographFontFamily?: string;
+    localIdeographFontFamily?: string | false;
 };
 
 /**
@@ -123,14 +120,17 @@ export type StyleSetterOptions = {
 };
 
 /**
- * Part of {@link Map#setStyle} options, transformStyle is a convenience function that allows to modify a style after it is fetched but before it is committed to the map state
- * this function exposes previous and next styles, it can be commonly used to support a range of functionalities like:
- *      when previous style carries certain 'state' that needs to be carried over to a new style gracefully
- *      when a desired style is a certain combination of previous and incoming style
- *      when an incoming style requires modification based on external state
+ * Part of {@link Map.setStyle} options, transformStyle is a convenience function that allows to modify a style after it is fetched but before it is committed to the map state.
  *
- * @param previousStyle - The current style.
- * @param nextStyle - The next style.
+ * This function exposes previous and next styles, it can be commonly used to support a range of functionalities like:
+ *
+ * - when previous style carries certain 'state' that needs to be carried over to a new style gracefully;
+ * - when a desired style is a certain combination of previous and incoming style;
+ * - when an incoming style requires modification based on external state.
+ * - when an incoming style uses relative paths, which need to be converted to absolute.
+ *
+ * @param previous - The current style.
+ * @param next - The next style.
  * @returns resulting style that will to be applied to the map
  *
  * @example
@@ -138,8 +138,18 @@ export type StyleSetterOptions = {
  * map.setStyle('https://demotiles.maplibre.org/style.json', {
  *   transformStyle: (previousStyle, nextStyle) => ({
  *       ...nextStyle,
+ *       // make relative sprite path like "../sprite" absolute
+ *       sprite: new URL(nextStyle.sprite, "https://demotiles.maplibre.org/styles/osm-bright-gl-style/sprites/").href,
+ *       // make relative glyphs path like "../fonts/{fontstack}/{range}.pbf" absolute
+ *       glyphs: new URL(nextStyle.glyphs, "https://demotiles.maplibre.org/font/").href,
  *       sources: {
- *           ...nextStyle.sources,
+ *           // make relative vector url like "../../" absolute
+ *           ...nextStyle.sources.map(source => {
+ *              if (source.url) {
+ *                  source.url = new URL(source.url, "https://tiles.openfreemap.org/planet");
+ *              }
+ *              return source;
+ *           }),
  *           // copy a source from previous style
  *           'osm': previousStyle.sources.osm
  *       },
@@ -180,7 +190,7 @@ export type StyleSwapOptions = {
      * that allows to modify a style after it is fetched but before it is committed to the map state. Refer to {@link TransformStyleFunction}.
      */
     transformStyle?: TransformStyleFunction;
-}
+};
 
 /**
  * Specifies a layer to be added to a {@link Style}. In addition to a standard {@link LayerSpecification}
@@ -191,22 +201,25 @@ export type AddLayerObject = LayerSpecification | (Omit<LayerSpecification, 'sou
 /**
  * The Style base class
  */
-export class Style extends Evented {
+export class Style extends Evented<MapEventType> {
     map: Map;
     stylesheet: StyleSpecification;
     dispatcher: Dispatcher;
     imageManager: ImageManager;
+    patternAtlas: PatternAtlas;
     glyphManager: GlyphManager;
     lineAtlas: LineAtlas;
     light: Light;
+    projection: Projection | undefined;
+    sky: Sky;
 
     _frameRequest: AbortController;
     _loadStyleRequest: AbortController;
     _spriteRequest: AbortController;
     _layers: {[_: string]: StyleLayer};
     _serializedLayers: {[_: string]: LayerSpecification};
-    _order: Array<string>;
-    sourceCaches: {[_: string]: SourceCache};
+    _order: string[];
+    tileManagers: {[_: string]: TileManager};
     zoomHistory: ZoomHistory;
     _loaded: boolean;
     _changed: boolean;
@@ -214,14 +227,11 @@ export class Style extends Evented {
     _updatedLayers: {[_: string]: true};
     _removedLayers: {[_: string]: StyleLayer};
     _changedImages: {[_: string]: true};
+    _imagesListDirty: boolean;
     _glyphsDidChange: boolean;
     _updatedPaintProps: {[layer: string]: true};
     _layerOrderChanged: boolean;
-    // image ids of images loaded from style's sprite
-    _spritesImagesIds: {[spriteId: string]: string[]};
-    // image ids of all images loaded (sprite + user)
-    _availableImages: Array<string>;
-
+    _globalState: Record<string, any>;
     crossTileSymbolIndex: CrossTileSymbolIndex;
     pauseablePlacement: PauseablePlacement;
     placement: Placement;
@@ -232,44 +242,43 @@ export class Style extends Evented {
 
         this.map = map;
         this.dispatcher = new Dispatcher(getGlobalWorkerPool(), map._getMapId());
-        this.dispatcher.registerMessageHandler('getGlyphs', (mapId, params) => {
+        this.dispatcher.registerMessageHandler(MessageType.getGlyphs, (mapId, params) => {
             return this.getGlyphs(mapId, params);
         });
-        this.dispatcher.registerMessageHandler('getImages', (mapId, params) => {
+        this.dispatcher.registerMessageHandler(MessageType.getImages, (mapId, params) => {
             return this.getImages(mapId, params);
+        });
+        this.dispatcher.registerMessageHandler(MessageType.getDashes, (mapId, params) => {
+            return this.getDashes(mapId, params);
         });
         this.imageManager = new ImageManager();
         this.imageManager.setEventedParent(this);
-        this.glyphManager = new GlyphManager(map._requestManager, options.localIdeographFontFamily);
+        this.imageManager.setMissingImageResolver(map._missingStyleImageResolver);
+        this.patternAtlas = new PatternAtlas(this.imageManager);
+        const glyphLang = map._container?.lang || (typeof document !== 'undefined' && document.documentElement?.lang) || undefined;
+        this.glyphManager = new GlyphManager(map._requestManager, options.localIdeographFontFamily, glyphLang);
         this.lineAtlas = new LineAtlas(256, 512);
         this.crossTileSymbolIndex = new CrossTileSymbolIndex();
 
-        this._spritesImagesIds = {};
-        this._layers = {};
-
-        this._order = [];
-        this.sourceCaches = {};
-        this.zoomHistory = new ZoomHistory();
-        this._loaded = false;
-        this._availableImages = [];
+        this._setInitialValues();
 
         this._resetUpdates();
 
-        this.dispatcher.broadcast('setReferrer', getReferrer());
-        rtlMainThreadPluginFactory().on('pluginStateChange', this._rtlTextPluginStateChange);
+        this.dispatcher.broadcast(MessageType.setReferrer, getReferrer());
+        rtlMainThreadPluginFactory().on(RTLPluginLoadedEventName, this._rtlPluginLoaded);
 
         this.on('data', (event) => {
             if (event.dataType !== 'source' || event.sourceDataType !== 'metadata') {
                 return;
             }
 
-            const sourceCache = this.sourceCaches[event.sourceId];
-            if (!sourceCache) {
+            const tileManager = this.tileManagers[event.sourceId];
+            if (!tileManager) {
                 return;
             }
 
-            const source = sourceCache.getSource();
-            if (!source || !source.vectorLayerIds) {
+            const source = tileManager.getSource();
+            if (!source?.vectorLayerIds) {
                 return;
             }
 
@@ -282,58 +291,186 @@ export class Style extends Evented {
         });
     }
 
-    _rtlTextPluginStateChange = () => {
-        for (const id in this.sourceCaches) {
-            const sourceType = this.sourceCaches[id].getSource().type;
+    private _setInitialValues() {
+        this._layers = {};
+        this._order = [];
+        this.tileManagers = {};
+        this.zoomHistory = new ZoomHistory();
+        this._imagesListDirty = false;
+        this._globalState = {};
+        this._serializedLayers = {};
+        this.stylesheet = null;
+        this.light = null;
+        this.sky = null;
+        if (this.projection) {
+            this.projection.destroy();
+            delete this.projection;
+        }
+        this._loaded = false;
+        this._changed = false;
+        this._updatedLayers = {};
+        this._updatedSources = {};
+        this._changedImages = {};
+        this._glyphsDidChange = false;
+        this._updatedPaintProps = {};
+        this._layerOrderChanged = false;
+        this.crossTileSymbolIndex = new (this.crossTileSymbolIndex?.constructor || Object)();
+        this.pauseablePlacement = undefined;
+        this.placement = undefined;
+        this.z = 0;
+    }
+
+    _rtlPluginLoaded: () => void = () => {
+        for (const id in this.tileManagers) {
+            const sourceType = this.tileManagers[id].getSource().type;
             if (sourceType === 'vector' || sourceType === 'geojson') {
                 // Non-vector sources don't have any symbols buckets to reload when the RTL text plugin loads
                 // They also load more quickly, so they're more likely to have already displaying tiles
                 // that would be unnecessarily booted by the plugin load event
-                this.sourceCaches[id].reload(); // Should be a no-op if the plugin loads before any tiles load
+                this.tileManagers[id].reload(); // Should be a no-op if the plugin loads before any tiles load
             }
         }
     };
 
-    loadURL(url: string, options: StyleSwapOptions & StyleSetterOptions = {}, previousStyle?: StyleSpecification) {
-        this.fire(new Event('dataloading', {dataType: 'style'}));
+    setGlobalStateProperty(name: string, value: any): this {
+        this._checkLoaded();
+
+        const newValue = value === null ?
+            this.stylesheet.state?.[name]?.default ?? null :
+            value;
+
+        if (deepEqual(newValue, this._globalState[name])) {
+            return this;
+        }
+
+        this._globalState[name] = newValue;
+
+        this._applyGlobalStateChanges([name]);
+    }
+
+    getGlobalState(): Record<string, any> {
+        return this._globalState;
+    }
+
+    setGlobalState(newStylesheetState: StateSpecification): void {
+        this._checkLoaded();
+
+        const changedGlobalStateRefs = [];
+
+        for (const propertyName in newStylesheetState) {
+            const didChange = !deepEqual(this._globalState[propertyName], newStylesheetState[propertyName].default);
+
+            if (didChange) {
+                changedGlobalStateRefs.push(propertyName);
+                this._globalState[propertyName] = newStylesheetState[propertyName].default;
+            }
+        }
+
+        this._applyGlobalStateChanges(changedGlobalStateRefs);
+    }
+
+    /**
+     * @internal
+     * Find all sources that are affected by the global state changes and reload them.
+     * Find all paint properties that are affected by the global state changes and update them.
+     * For example, if a layer filter uses global-state expression, this function will find the source id of that layer.
+     */
+    _applyGlobalStateChanges(globalStateRefs: string[]): void {
+        if (globalStateRefs.length === 0) {
+            return;
+        }
+
+        const sourceIdsToReload = new Set<string>();
+        const globalStateChange = {};
+
+        for (const ref of globalStateRefs) {
+            globalStateChange[ref] = this._globalState[ref];
+
+            for (const layerId in this._layers) {
+                const layer = this._layers[layerId];
+                const layoutAffectingGlobalStateRefs = layer.getLayoutAffectingGlobalStateRefs();
+                const paintAffectingGlobalStateRefs = layer.getPaintAffectingGlobalStateRefs();
+                const visibilityAffectingGlobalStateRefs = layer.getVisibilityAffectingGlobalStateRefs();
+
+                if (layoutAffectingGlobalStateRefs.has(ref)) {
+                    sourceIdsToReload.add(layer.source);
+                }
+                if (paintAffectingGlobalStateRefs.has(ref)) {
+                    for (const {name, value} of paintAffectingGlobalStateRefs.get(ref)) {
+                        this._updatePaintProperty(layer, name, value);
+                    }
+                }
+                if (visibilityAffectingGlobalStateRefs?.has(ref)) {
+                    layer.recalculateVisibility();
+                    this._updateLayer(layer);
+                }
+            }
+        }
+
+        // Propagate global state changes to workers
+        this.dispatcher.broadcast(MessageType.updateGlobalState, globalStateChange);
+
+        for (const id in this.tileManagers) {
+            if (sourceIdsToReload.has(id)) {
+                this._reloadSource(id);
+                this._changed = true;
+            }
+        }
+    }
+
+    async loadURL(url: string, options: StyleSwapOptions & StyleSetterOptions = {}, previousStyle?: StyleSpecification): Promise<void> {
+        this.fire(new MapStyleDataEvent('dataloading'));
 
         options.validate = typeof options.validate === 'boolean' ?
             options.validate : true;
 
-        const request = this.map._requestManager.transformRequest(url, ResourceType.Style);
         this._loadStyleRequest = new AbortController();
-        getJSON<StyleSpecification>(request, this._loadStyleRequest).then((response) => {
-            this._loadStyleRequest = null;
-            this._load(response.data, options, previousStyle);
-        }).catch((error) => {
-            this._loadStyleRequest = null;
-            if (error) {
-                this.fire(new ErrorEvent(error));
+        const abortController = this._loadStyleRequest;
+        try {
+            const request = await this.map._requestManager.transformRequest(url, ResourceType.Style);
+            throwIfAborted(abortController.signal);
+
+            const response = await getJSON<StyleSpecification>(request, abortController);
+            if (this._loadStyleRequest === abortController) {
+                // Clear this request only if it is still the active style load. A stale
+                // request can finish after a newer loadURL() call has already installed
+                // another controller, and must not clear that newer abort handle.
+                this._loadStyleRequest = null;
             }
-        });
+            this._load(response.data, options, previousStyle);
+        } catch (error) {
+            if (this._loadStyleRequest === abortController) {
+                this._loadStyleRequest = null;
+            }
+            if (error && !abortController.signal.aborted) { // ignore abort
+                this.fire(new ErrorEvent(ensureError(error)));
+            }
+        }
     }
 
-    loadJSON(json: StyleSpecification, options: StyleSetterOptions & StyleSwapOptions = {}, previousStyle?: StyleSpecification) {
-        this.fire(new Event('dataloading', {dataType: 'style'}));
+    loadJSON(json: StyleSpecification, options: StyleSetterOptions & StyleSwapOptions = {}, previousStyle?: StyleSpecification): void {
+        this.fire(new MapStyleDataEvent('dataloading'));
 
         this._frameRequest = new AbortController();
-        browser.frameAsync(this._frameRequest).then(() => {
+        browser.frameAsync(this._frameRequest, this.map._ownerWindow).then(() => {
             this._frameRequest = null;
             options.validate = options.validate !== false;
             this._load(json, options, previousStyle);
         }).catch(() => {}); // ignore abort
     }
 
-    loadEmpty() {
-        this.fire(new Event('dataloading', {dataType: 'style'}));
+    loadEmpty(): void {
+        this.fire(new MapStyleDataEvent('dataloading'));
         this._load(empty, {validate: false});
     }
 
-    _load(json: StyleSpecification, options: StyleSwapOptions & StyleSetterOptions, previousStyle?: StyleSpecification) {
-        const nextState = options.transformStyle ? options.transformStyle(previousStyle, json) : json;
-        if (options.validate && emitValidationErrors(this, validateStyle(nextState))) {
+    _load(json: StyleSpecification, options: StyleSwapOptions & StyleSetterOptions, previousStyle?: StyleSpecification): void {
+        let nextState = options.transformStyle ? options.transformStyle(previousStyle, json) : json;
+        if (options.validate && validateStyleAndEmit(this, nextState)) {
             return;
         }
+
+        nextState = {...nextState};
 
         this._loaded = true;
         this.stylesheet = nextState;
@@ -351,20 +488,26 @@ export class Style extends Evented {
         this.glyphManager.setURL(nextState.glyphs);
         this._createLayers();
 
-        this.light = new Light(this.stylesheet.light);
+        this.light = new Light(this.stylesheet.light ?? {}, this._globalState);
+        this._setProjectionInternal(this.stylesheet.projection?.type || 'mercator');
 
-        this.map.setTerrain(this.stylesheet.terrain ?? null);
+        this.sky = new Sky(this.stylesheet.sky, this._globalState);
 
-        this.fire(new Event('data', {dataType: 'style'}));
-        this.fire(new Event('style.load'));
+        // The stylesheet's terrain was already validated as part of the style itself.
+        this.map.setTerrain(this.stylesheet.terrain ?? null, {validate: false});
+
+        this.fire(new MapStyleDataEvent('data'));
+        this.fire(new MapStyleLoadEvent());
     }
 
     private _createLayers() {
-        const dereferencedLayers = deref(this.stylesheet.layers);
+        const dereferencedLayers = derefLayers(this.stylesheet.layers);
+
+        this.setGlobalState(this.stylesheet.state ?? null);
 
         // Broadcast layers to workers first, so that expensive style processing (createStyleLayer)
         // can happen in parallel on both main and worker threads.
-        this.dispatcher.broadcast('setLayers', dereferencedLayers);
+        this.dispatcher.broadcast(MessageType.setLayers, dereferencedLayers);
 
         this._order = dereferencedLayers.map((layer) => layer.id);
         this._layers = {};
@@ -372,84 +515,65 @@ export class Style extends Evented {
         // reset serialization field, to be populated only when needed
         this._serializedLayers = null;
         for (const layer of dereferencedLayers) {
-            const styledLayer = createStyleLayer(layer);
+            const styledLayer = createStyleLayer(layer, this._globalState);
             styledLayer.setEventedParent(this, {layer: {id: layer.id}});
             this._layers[layer.id] = styledLayer;
+
+            if (isRasterStyleLayer(styledLayer) && this.tileManagers[styledLayer.source]) {
+                const rasterFadeDuration = layer.paint?.['raster-fade-duration'] ?? styledLayer.paint.get('raster-fade-duration');
+                this.tileManagers[styledLayer.source].setRasterFadeDuration(rasterFadeDuration);
+            }
         }
     }
 
-    _loadSprite(sprite: SpriteSpecification, isUpdate: boolean = false, completion: (err: Error) => void = undefined) {
+    async _loadSprite(sprite: SpriteSpecification, isUpdate: boolean = false, completion: (err: Error) => void = undefined): Promise<void> {
         this.imageManager.setLoaded(false);
 
-        this._spriteRequest = new AbortController();
+        const abortController = new AbortController();
+        this._spriteRequest = abortController;
         let err: Error;
-        loadSprite(sprite, this.map._requestManager, this.map.getPixelRatio(), this._spriteRequest).then((images) => {
-            this._spriteRequest = null;
-            if (images) {
-                for (const spriteId in images) {
-                    this._spritesImagesIds[spriteId] = [];
+        try {
+            const images = await loadSprite(sprite, this.map._requestManager, this.map.getPixelRatio(), abortController);
+            if (!images) return;
 
-                    // remove old sprite's loaded images (for the same sprite id) that are not in new sprite
-                    const imagesToRemove = this._spritesImagesIds[spriteId] ? this._spritesImagesIds[spriteId].filter(id => !(id in images)) : [];
-                    for (const id of imagesToRemove) {
-                        this.imageManager.removeImage(id);
-                        this._changedImages[id] = true;
-                    }
-
-                    for (const id in images[spriteId]) {
-                        // don't prefix images of the "default" sprite
-                        const imageId = spriteId === 'default' ? id : `${spriteId}:${id}`;
-                        // save all the sprite's images' ids to be able to delete them in `removeSprite`
-                        this._spritesImagesIds[spriteId].push(imageId);
-                        if (imageId in this.imageManager.images) {
-                            this.imageManager.updateImage(imageId, images[spriteId][id], false);
-                        } else {
-                            this.imageManager.addImage(imageId, images[spriteId][id]);
-                        }
-
-                        if (isUpdate) {
-                            this._changedImages[imageId] = true;
-                        }
-                    }
+            for (const spriteId in images) {
+                const {loaded, removed} = this.imageManager.setSpriteImages(spriteId, images[spriteId]);
+                this._markImagesChanged(removed);
+                if (isUpdate) {
+                    this._markImagesChanged(loaded);
                 }
             }
-        }).catch((error) => {
-            this._spriteRequest = null;
+        } catch (error) {
             err = error;
-            this.fire(new ErrorEvent(err));
-        }).finally(() => {
+            if (!abortController.signal.aborted) { // ignore abort
+                this.fire(new ErrorEvent(err));
+            }
+        } finally {
+            this._spriteRequest = null;
             this.imageManager.setLoaded(true);
-            this._availableImages = this.imageManager.listImages();
 
             if (isUpdate) {
                 this._changed = true;
             }
 
-            this.dispatcher.broadcast('setImages', this._availableImages);
-            this.fire(new Event('data', {dataType: 'style'}));
+            this.dispatcher.broadcast(MessageType.setImages, this.imageManager.listImages());
+            this.fire(new MapStyleDataEvent('data'));
 
-            if (completion) {
-                completion(err);
-            }
-        });
-    }
-
-    _unloadSprite() {
-        for (const id of Object.values(this._spritesImagesIds).flat()) {
-            this.imageManager.removeImage(id);
-            this._changedImages[id] = true;
+            completion?.(err);
         }
-
-        this._spritesImagesIds = {};
-        this._availableImages = this.imageManager.listImages();
-        this._changed = true;
-        this.dispatcher.broadcast('setImages', this._availableImages);
-        this.fire(new Event('data', {dataType: 'style'}));
     }
 
-    _validateLayer(layer: StyleLayer) {
-        const sourceCache = this.sourceCaches[layer.source];
-        if (!sourceCache) {
+    _unloadSprite(): void {
+        this._markImagesChanged(this.imageManager.removeAllSpriteImages());
+
+        this._imagesListDirty = true;
+        this._changed = true;
+        this.fire(new MapStyleDataEvent('data'));
+    }
+
+    _validateLayer(layer: StyleLayer): void {
+        const tileManager = this.tileManagers[layer.source];
+        if (!tileManager) {
             return;
         }
 
@@ -458,8 +582,8 @@ export class Style extends Evented {
             return;
         }
 
-        const source = sourceCache.getSource();
-        if (source.type === 'geojson' || (source.vectorLayerIds && source.vectorLayerIds.indexOf(sourceLayer) === -1)) {
+        const source = tileManager.getSource();
+        if (source.type === 'geojson' || (source.vectorLayerIds && !source.vectorLayerIds.includes(sourceLayer))) {
             this.fire(new ErrorEvent(new Error(
                 `Source layer "${sourceLayer}" ` +
                 `does not exist on source "${source.id}" ` +
@@ -468,40 +592,40 @@ export class Style extends Evented {
         }
     }
 
-    loaded() {
+    loaded(): boolean {
         if (!this._loaded)
             return false;
 
         if (Object.keys(this._updatedSources).length)
             return false;
 
-        for (const id in this.sourceCaches)
-            if (!this.sourceCaches[id].loaded())
+        for (const id in this.tileManagers)
+            if (!this.tileManagers[id].loaded())
                 return false;
 
-        if (!this.imageManager.isLoaded())
-            return false;
-
-        return true;
+        return this.imageManager.isLoaded();
     }
 
     /**
+     * @hidden
      * take an array of string IDs, and based on this._layers, generate an array of LayerSpecification
      * @param ids - an array of string IDs, for which serialized layers will be generated. If omitted, all serialized layers will be returned
+     * @param returnClone - if true, return a clone of the layer object
      * @returns generated result
      */
-    private _serializeByIds(ids?: Array<string>): Array<LayerSpecification> {
+    private _serializeByIds(ids: string[], returnClone: boolean = false): LayerSpecification[] {
 
         const serializedLayersDictionary = this._serializedAllLayers();
         if (!ids || ids.length === 0) {
-            return Object.values(serializedLayersDictionary);
+            return returnClone ? Object.values(clone(serializedLayersDictionary)) : Object.values(serializedLayersDictionary);
         }
 
         const serializedLayers = [];
         for (const id of ids) {
             // this check will skip all custom layers
             if (serializedLayersDictionary[id]) {
-                serializedLayers.push(serializedLayersDictionary[id]);
+                const toPush = returnClone ? clone(serializedLayersDictionary[id]) : serializedLayersDictionary[id];
+                serializedLayers.push(toPush);
             }
         }
 
@@ -509,6 +633,7 @@ export class Style extends Evented {
     }
 
     /**
+     * @hidden
      * Lazy initialization of this._serializedLayers dictionary and return it
      * @returns this._serializedLayers dictionary
      */
@@ -530,13 +655,21 @@ export class Style extends Evented {
         return serializedLayers;
     }
 
-    hasTransitions() {
-        if (this.light && this.light.hasTransition()) {
+    hasTransitions(): boolean {
+        if (this.light?.hasTransition()) {
             return true;
         }
 
-        for (const id in this.sourceCaches) {
-            if (this.sourceCaches[id].hasTransition()) {
+        if (this.sky?.hasTransition()) {
+            return true;
+        }
+
+        if (this.projection?.hasTransition()) {
+            return true;
+        }
+
+        for (const id in this.tileManagers) {
+            if (this.tileManagers[id].hasTransition()) {
                 return true;
             }
         }
@@ -550,7 +683,7 @@ export class Style extends Evented {
         return false;
     }
 
-    _checkLoaded() {
+    _checkLoaded(): void {
         if (!this._loaded) {
             throw new Error('Style is not done loading.');
         }
@@ -560,13 +693,18 @@ export class Style extends Evented {
      * @internal
      * Apply queued style updates in a batch and recalculate zoom-dependent paint properties.
      */
-    update(parameters: EvaluationParameters) {
+    update(parameters: EvaluationParameters): void {
         if (!this._loaded) {
             return;
         }
 
         const changed = this._changed;
-        if (this._changed) {
+        if (changed) {
+            if (this._imagesListDirty) {
+                this.dispatcher.broadcast(MessageType.setImages, this.imageManager.listImages());
+                this._imagesListDirty = false;
+            }
+
             const updatedIds = Object.keys(this._updatedLayers);
             const removedIds = Object.keys(this._removedLayers);
 
@@ -593,73 +731,90 @@ export class Style extends Evented {
             }
 
             this.light.updateTransitions(parameters);
+            this.sky.updateTransitions(parameters);
 
             this._resetUpdates();
         }
 
-        const sourcesUsedBefore = {};
+        const managersUsedBefore = {};
 
-        for (const sourceId in this.sourceCaches) {
-            const sourceCache = this.sourceCaches[sourceId];
-            sourcesUsedBefore[sourceId] = sourceCache.used;
-            sourceCache.used = false;
+        // save 'used' status to managersUsedBefore object and reset all tileManagers 'used' field to false
+        for (const id in this.tileManagers) {
+            const tileManager = this.tileManagers[id];
+
+            // tileManager.used could be undefined, and managersUsedBefore[id] is also 'undefined'
+            managersUsedBefore[id] = tileManager.used;
+            tileManager.used = false;
         }
 
+        // loop all layers and find layers that are not hidden at parameters.zoom
+        // and set used to true in tileManagers dictionary for the sources of these layers
+        const availableImages = this.imageManager.listImages();
         for (const layerId of this._order) {
             const layer = this._layers[layerId];
 
-            layer.recalculate(parameters, this._availableImages);
+            layer.recalculate(parameters, availableImages);
             if (!layer.isHidden(parameters.zoom) && layer.source) {
-                this.sourceCaches[layer.source].used = true;
+                this.tileManagers[layer.source].used = true;
             }
         }
 
-        for (const sourceId in sourcesUsedBefore) {
-            const sourceCache = this.sourceCaches[sourceId];
-            if (sourcesUsedBefore[sourceId] !== sourceCache.used) {
-                sourceCache.fire(new Event('data', {sourceDataType: 'visibility', dataType: 'source', sourceId}));
+        // cross check managersUsedBefore against updated this.tileManagers dictionary
+        // if "used" field is different fire visibility event
+        for (const id in managersUsedBefore) {
+            const tileManager = this.tileManagers[id];
+
+            // (undefine !== false) will evaluate to true and fire an useless visibility event
+            // need force "falsy" values to boolean to avoid the case above
+            if (!!managersUsedBefore[id] !== !!tileManager.used) {
+                tileManager.fire(new MapSourceDataEvent('data',
+                    {
+                        sourceDataType: 'visibility',
+                        sourceId: id
+                    }));
             }
         }
 
         this.light.recalculate(parameters);
+        this.sky.recalculate(parameters);
+        this.projection.recalculate(parameters);
         this.z = parameters.zoom;
 
         if (changed) {
-            this.fire(new Event('data', {dataType: 'style'}));
+            this.fire(new MapStyleDataEvent('data'));
         }
-
     }
 
     /*
      * Apply any queued image changes.
      */
-    _updateTilesForChangedImages() {
+    _updateTilesForChangedImages(): void {
         const changedImages = Object.keys(this._changedImages);
         if (changedImages.length) {
-            for (const name in this.sourceCaches) {
-                this.sourceCaches[name].reloadTilesForDependencies(['icons', 'patterns'], changedImages);
+            for (const name in this.tileManagers) {
+                this.tileManagers[name].reloadTilesForDependencies(['icons', 'patterns'], changedImages);
             }
             this._changedImages = {};
         }
     }
 
-    _updateTilesForChangedGlyphs() {
+    _updateTilesForChangedGlyphs(): void {
         if (this._glyphsDidChange) {
-            for (const name in this.sourceCaches) {
-                this.sourceCaches[name].reloadTilesForDependencies(['glyphs'], ['']);
+            for (const name in this.tileManagers) {
+                this.tileManagers[name].reloadTilesForDependencies(['glyphs'], ['']);
             }
             this._glyphsDidChange = false;
         }
     }
 
-    _updateWorkerLayers(updatedIds: Array<string>, removedIds: Array<string>) {
-        this.dispatcher.broadcast('updateLayers', {
-            layers: this._serializeByIds(updatedIds),
+    _updateWorkerLayers(updatedIds: string[], removedIds: string[]): void {
+        this.dispatcher.broadcast(MessageType.updateLayers, {
+            layers: this._serializeByIds(updatedIds, false),
             removedIds
         });
     }
 
-    _resetUpdates() {
+    _resetUpdates(): void {
         this._changed = false;
 
         this._updatedLayers = {};
@@ -676,40 +831,35 @@ export class Style extends Evented {
      * Update this style's state to match the given style JSON, performing only
      * the necessary mutations.
      *
-     * May throw an Error ('Unimplemented: METHOD') if the mapbox-gl-style-spec
+     * May throw an Error ('Unimplemented: METHOD') if the maplibre-gl-style-spec
      * diff algorithm produces an operation that is not supported.
      *
      * @returns true if any changes were made; false otherwise
      */
-    setState(nextState: StyleSpecification, options: StyleSwapOptions = {}) {
+    setState(nextState: StyleSpecification, options: StyleSwapOptions & StyleSetterOptions = {}): boolean {
         this._checkLoaded();
 
         const serializedStyle =  this.serialize();
         nextState = options.transformStyle ? options.transformStyle(serializedStyle, nextState) : nextState;
-        if (emitValidationErrors(this, validateStyle(nextState))) return false;
+        const validate = options.validate ?? true;
+        if (validate && validateStyleAndEmit(this, nextState)) return false;
 
         nextState = clone(nextState);
-        nextState.layers = deref(nextState.layers);
+        nextState.layers = derefLayers(nextState.layers);
 
-        const changes = diffStyles(serializedStyle, nextState)
-            .filter(op => !(op.command in ignoredDiffOperations));
+        const changes = diffStyles(serializedStyle, nextState);
+        const operations = this._getOperationsToPerform(changes);
 
-        if (changes.length === 0) {
+        if (operations.unimplemented.length > 0) {
+            throw new Error(`Unimplemented: ${operations.unimplemented.join(', ')}.`);
+        }
+
+        if (operations.operations.length === 0) {
             return false;
         }
 
-        const unimplementedOps = changes.filter(op => !(op.command in supportedDiffOperations));
-        if (unimplementedOps.length > 0) {
-            throw new Error(`Unimplemented: ${unimplementedOps.map(op => op.command).join(', ')}.`);
-        }
-
-        for (const op of changes) {
-            if (op.command === 'setTransition') {
-                // `transition` is always read directly off of
-                // `this.stylesheet`, which we update below
-                continue;
-            }
-            (this as any)[op.command].apply(this, op.args);
+        for (const styleChangeOperation of operations.operations) {
+            styleChangeOperation();
         }
 
         this.stylesheet = nextState;
@@ -717,18 +867,95 @@ export class Style extends Evented {
         // reset serialization field, to be populated only when needed
         this._serializedLayers = null;
 
+        this.fire(new MapStyleLoadEvent({style: this}));
+
         return true;
     }
 
-    addImage(id: string, image: StyleImage) {
+    _getOperationsToPerform(diff: Array<DiffCommand<DiffOperations>>): {operations: Function[]; unimplemented: string[]} {
+        const operations: Function[] = [];
+        const unimplemented: string[] = [];
+        for (const op of diff) {
+            switch (op.command) {
+                case 'setCenter':
+                case 'setZoom':
+                case 'setBearing':
+                case 'setPitch':
+                case 'setRoll':
+                    continue;
+                case 'addLayer':
+                    operations.push(() => this.addLayer.apply(this, op.args));
+                    break;
+                case 'removeLayer':
+                    operations.push(() => this.removeLayer.apply(this, op.args));
+                    break;
+                case 'setPaintProperty':
+                    operations.push(() => this.setPaintProperty.apply(this, op.args));
+                    break;
+                case 'setLayoutProperty':
+                    operations.push(() => this.setLayoutProperty.apply(this, op.args));
+                    break;
+                case 'setFilter':
+                    operations.push(() => this.setFilter.apply(this, op.args));
+                    break;
+                case 'addSource':
+                    operations.push(() => this.addSource.apply(this, op.args));
+                    break;
+                case 'removeSource':
+                    operations.push(() => this.removeSource.apply(this, op.args));
+                    break;
+                case 'setLayerZoomRange':
+                    operations.push(() => this.setLayerZoomRange.apply(this, op.args));
+                    break;
+                case 'setLight':
+                    operations.push(() => this.setLight.apply(this, op.args));
+                    break;
+                case 'setGeoJSONSourceData':
+                    operations.push(() => this.setGeoJSONSourceData.apply(this, op.args));
+                    break;
+                case 'setGlyphs':
+                    operations.push(() => this.setGlyphs.apply(this, op.args));
+                    break;
+                case 'setSprite':
+                    operations.push(() => this.setSprite.apply(this, op.args));
+                    break;
+                case 'setTerrain':
+                    operations.push(() => this.map.setTerrain.apply(this, op.args));
+                    break;
+                case 'setSky':
+                    operations.push(() => this.setSky.apply(this, op.args));
+                    break;
+                case 'setProjection':
+                    this.setProjection.apply(this, op.args);
+                    break;
+                case 'setGlobalState':
+                    operations.push(() => this.setGlobalState.apply(this, op.args));
+                    break;
+                case 'setTransition':
+                    operations.push(() => {});
+                    break;
+                default:
+                    unimplemented.push(op.command);
+                    break;
+            }
+        }
+        const result: {operations: Function[]; unimplemented: string[]} = {
+            operations,
+            unimplemented
+        };
+        return result;
+    }
+
+    addImage(id: string, image: StyleImage): void {
         if (this.getImage(id)) {
-            return this.fire(new ErrorEvent(new Error(`An image named "${id}" already exists.`)));
+            this.fire(new ErrorEvent(new Error(`An image named "${id}" already exists.`)));
+            return;
         }
         this.imageManager.addImage(id, image);
         this._afterImageUpdated(id);
     }
 
-    updateImage(id: string, image: StyleImage) {
+    updateImage(id: string, image: StyleImage): void {
         this.imageManager.updateImage(id, image);
     }
 
@@ -736,32 +963,46 @@ export class Style extends Evented {
         return this.imageManager.getImage(id);
     }
 
-    removeImage(id: string) {
+    setMissingImageResolver(resolver: MissingImageRequestHandler | null): void {
+        this.imageManager.setMissingImageResolver(resolver);
+    }
+
+    removeImage(id: string): void {
         if (!this.getImage(id)) {
-            return this.fire(new ErrorEvent(new Error(`An image named "${id}" does not exist.`)));
+            this.fire(new ErrorEvent(new Error(`An image named "${id}" does not exist.`)));
+            return;
         }
         this.imageManager.removeImage(id);
         this._afterImageUpdated(id);
     }
 
-    _afterImageUpdated(id: string) {
-        this._availableImages = this.imageManager.listImages();
-        this._changedImages[id] = true;
-        this._changed = true;
-        this.dispatcher.broadcast('setImages', this._availableImages);
-        this.fire(new Event('data', {dataType: 'style'}));
+    /**
+     * Queues the tiles that depend on these images to be reloaded on the next update, which is
+     * needed whenever an image appears, disappears or changes size.
+     */
+    _markImagesChanged(ids: string[]): void {
+        for (const id of ids) {
+            this._changedImages[id] = true;
+        }
     }
 
-    listImages() {
+    _afterImageUpdated(id: string): void {
+        this._changedImages[id] = true;
+        this._imagesListDirty = true;
+        this._changed = true;
+        this.fire(new MapStyleDataEvent('data'));
+    }
+
+    listImages(): string[] {
         this._checkLoaded();
 
         return this.imageManager.listImages();
     }
 
-    addSource(id: string, source: SourceSpecification, options: StyleSetterOptions = {}) {
+    addSource(id: string, source: SourceSpecification | CanvasSourceSpecification, options: StyleSetterOptions = {}): void {
         this._checkLoaded();
 
-        if (this.sourceCaches[id] !== undefined) {
+        if (this.tileManagers[id] !== undefined) {
             throw new Error(`Source "${id}" already exists.`);
         }
 
@@ -769,20 +1010,18 @@ export class Style extends Evented {
             throw new Error(`The type property must be defined, but only the following properties were given: ${Object.keys(source).join(', ')}.`);
         }
 
-        const builtIns = ['vector', 'raster', 'geojson', 'video', 'image'];
-        const shouldValidate = builtIns.indexOf(source.type) >= 0;
+        const shouldValidate = SPEC_SOURCE_TYPES.has(source.type);
         if (shouldValidate && this._validate(validateStyle.source, `sources.${id}`, source, null, options)) return;
-
-        if (this.map && this.map._collectResourceTiming) (source as any).collectResourceTiming = true;
-        const sourceCache = this.sourceCaches[id] = new SourceCache(id, source, this.dispatcher);
-        sourceCache.style = this;
-        sourceCache.setEventedParent(this, () => ({
-            isSourceLoaded: sourceCache.loaded(),
-            source: sourceCache.serialize(),
+        if (this.map?._collectResourceTiming) (source as any).collectResourceTiming = true;
+        const tileManager = this.tileManagers[id] = new TileManager(id, source, this.dispatcher);
+        tileManager.style = this;
+        tileManager.setEventedParent(this, () => ({
+            isSourceLoaded: tileManager.loaded(),
+            source: tileManager.serialize(),
             sourceId: id
         }));
 
-        sourceCache.onAdd(this.map);
+        tileManager.onAdd(this.map);
         this._changed = true;
     }
 
@@ -790,13 +1029,12 @@ export class Style extends Evented {
      * Remove a source from this stylesheet, given its id.
      * @param id - id of the source to remove
      * @throws if no source is found with the given ID
-     * @returns `this`.
      */
     removeSource(id: string): this {
         this._checkLoaded();
 
-        if (this.sourceCaches[id] === undefined) {
-            throw new Error('There is no source with this ID');
+        if (this.tileManagers[id] === undefined) {
+            throw new Error(`There is no source with this ID=${id}`);
         }
         for (const layerId in this._layers) {
             if (this._layers[layerId].source === id) {
@@ -804,12 +1042,12 @@ export class Style extends Evented {
             }
         }
 
-        const sourceCache = this.sourceCaches[id];
-        delete this.sourceCaches[id];
+        const tileManager = this.tileManagers[id];
+        delete this.tileManagers[id];
         delete this._updatedSources[id];
-        sourceCache.fire(new Event('data', {sourceDataType: 'metadata', dataType: 'source', sourceId: id}));
-        sourceCache.setEventedParent(null);
-        sourceCache.onRemove(this.map);
+        tileManager.fire(new MapSourceDataEvent('data', {sourceDataType: 'metadata', sourceId: id}));
+        tileManager.setEventedParent(null);
+        tileManager.onRemove(this.map);
         this._changed = true;
     }
 
@@ -818,11 +1056,11 @@ export class Style extends Evented {
      * @param id - id of the source
      * @param data - GeoJSON source
      */
-    setGeoJSONSourceData(id: string, data: GeoJSON.GeoJSON | string) {
+    setGeoJSONSourceData(id: string, data: GeoJSON.GeoJSON | string): void {
         this._checkLoaded();
 
-        if (this.sourceCaches[id] === undefined) throw new Error(`There is no source with this ID=${id}`);
-        const geojsonSource: GeoJSONSource = (this.sourceCaches[id].getSource() as any);
+        if (this.tileManagers[id] === undefined) throw new Error(`There is no source with this ID=${id}`);
+        const geojsonSource: GeoJSONSource = (this.tileManagers[id].getSource() as any);
         if (geojsonSource.type !== 'geojson') throw new Error(`geojsonSource.type is ${geojsonSource.type}, which is !== 'geojson`);
 
         geojsonSource.setData(data);
@@ -835,7 +1073,7 @@ export class Style extends Evented {
      * @returns source
      */
     getSource(id: string): Source | undefined {
-        return this.sourceCaches[id] && this.sourceCaches[id].getSource();
+        return this.tileManagers[id]?.getSource();
     }
 
     /**
@@ -844,7 +1082,6 @@ export class Style extends Evented {
      * @param layerObject - The style layer to add.
      * @param before - ID of an existing layer to insert before
      * @param options - Style setter options.
-     * @returns `this`.
      */
     addLayer(layerObject: AddLayerObject, before?: string, options: StyleSetterOptions = {}): this {
         this._checkLoaded();
@@ -861,7 +1098,7 @@ export class Style extends Evented {
 
             if (emitValidationErrors(this, validateCustomStyleLayer(layerObject))) return;
 
-            layer = createStyleLayer(layerObject);
+            layer = createStyleLayer(layerObject, this._globalState);
 
         } else {
             if ('source' in layerObject && typeof layerObject.source === 'object') {
@@ -874,7 +1111,7 @@ export class Style extends Evented {
             if (this._validate(validateStyle.layer,
                 `layers.${id}`, layerObject, {arrayIndex: -1}, options)) return;
 
-            layer = createStyleLayer(layerObject as LayerSpecification | CustomLayerInterface);
+            layer = createStyleLayer(layerObject as LayerSpecification | CustomLayerInterface, this._globalState);
             this._validateLayer(layer);
 
             layer.setEventedParent(this, {layer: {id}});
@@ -905,7 +1142,7 @@ export class Style extends Evented {
                 this._updatedSources[layer.source] = 'clear';
             } else {
                 this._updatedSources[layer.source] = 'reload';
-                this.sourceCaches[layer.source].pause();
+                this.tileManagers[layer.source].pause();
             }
         }
         this._updateLayer(layer);
@@ -921,7 +1158,7 @@ export class Style extends Evented {
      * @param id - ID of the layer to move
      * @param before - ID of an existing layer to insert before
      */
-    moveLayer(id: string, before?: string) {
+    moveLayer(id: string, before?: string): void {
         this._checkLoaded();
         this._changed = true;
 
@@ -950,13 +1187,11 @@ export class Style extends Evented {
 
     /**
      * Remove the layer with the given id from the style.
-     *
-     * If no such layer exists, an `error` event is fired.
+     * A {@link ErrorEvent} event will be fired if no such layer exists.
      *
      * @param id - id of the layer to remove
-     * @event `error` - Fired if the layer does not exist
      */
-    removeLayer(id: string) {
+    removeLayer(id: string): void {
         this._checkLoaded();
 
         const layer = this._layers[id];
@@ -1015,7 +1250,7 @@ export class Style extends Evented {
         return id in this._layers;
     }
 
-    setLayerZoomRange(layerId: string, minzoom?: number | null, maxzoom?: number | null) {
+    setLayerZoomRange(layerId: string, minzoom?: number | null, maxzoom?: number | null): void {
         this._checkLoaded();
 
         const layer = this.getLayer(layerId);
@@ -1035,7 +1270,7 @@ export class Style extends Evented {
         this._updateLayer(layer);
     }
 
-    setFilter(layerId: string, filter?: FilterSpecification | null,  options: StyleSetterOptions = {}) {
+    setFilter(layerId: string, filter?: FilterSpecification | null,  options: StyleSetterOptions = {}): void {
         this._checkLoaded();
 
         const layer = this.getLayer(layerId);
@@ -1049,7 +1284,7 @@ export class Style extends Evented {
         }
 
         if (filter === null || filter === undefined) {
-            layer.filter = undefined;
+            layer.setFilter(undefined);
             this._updateLayer(layer);
             return;
         }
@@ -1058,7 +1293,7 @@ export class Style extends Evented {
             return;
         }
 
-        layer.filter = clone(filter);
+        layer.setFilter(clone(filter));
         this._updateLayer(layer);
     }
 
@@ -1071,7 +1306,7 @@ export class Style extends Evented {
         return clone(this.getLayer(layer).filter);
     }
 
-    setLayoutProperty(layerId: string, name: string, value: any,  options: StyleSetterOptions = {}) {
+    setLayoutProperty<K extends keyof AllLayoutProperties>(layerId: string, name: K, value: AllLayoutProperties[K],  options: StyleSetterOptions = {}): void {
         this._checkLoaded();
 
         const layer = this.getLayer(layerId);
@@ -1092,7 +1327,7 @@ export class Style extends Evented {
      * @param name - the name of the layout property
      * @returns the property value
      */
-    getLayoutProperty(layerId: string, name: string) {
+    getLayoutProperty<K extends keyof AllLayoutProperties>(layerId: string, name: K): AllLayoutProperties[K] | undefined {
         const layer = this.getLayer(layerId);
         if (!layer) {
             this.fire(new ErrorEvent(new Error(`Cannot get style of non-existing layer "${layerId}".`)));
@@ -1102,7 +1337,7 @@ export class Style extends Evented {
         return layer.getLayoutProperty(name);
     }
 
-    setPaintProperty(layerId: string, name: string, value: any, options: StyleSetterOptions = {}) {
+    setPaintProperty<K extends keyof AllPaintProperties>(layerId: string, name: K, value: AllPaintProperties[K], options: StyleSetterOptions = {}): void {
         this._checkLoaded();
 
         const layer = this.getLayer(layerId);
@@ -1113,30 +1348,40 @@ export class Style extends Evented {
 
         if (deepEqual(layer.getPaintProperty(name), value)) return;
 
+        this._updatePaintProperty(layer, name, value, options);
+    }
+
+    _updatePaintProperty<K extends keyof AllPaintProperties>(layer: StyleLayer, name: K, value: AllPaintProperties[K], options: StyleSetterOptions = {}): void {
         const requiresRelayout = layer.setPaintProperty(name, value, options);
         if (requiresRelayout) {
             this._updateLayer(layer);
         }
 
+        if (isRasterStyleLayer(layer) && name === 'raster-fade-duration') {
+            this.tileManagers[layer.source].setRasterFadeDuration(value as number);
+        }
+
         this._changed = true;
-        this._updatedPaintProps[layerId] = true;
+        this._updatedPaintProps[layer.id] = true;
+        // reset serialization field, to be populated only when needed
+        this._serializedLayers = null;
     }
 
-    getPaintProperty(layer: string, name: string) {
+    getPaintProperty<K extends keyof AllPaintProperties>(layer: string, name: K): AllPaintProperties[K] {
         return this.getLayer(layer).getPaintProperty(name);
     }
 
-    setFeatureState(target: FeatureIdentifier, state: any) {
+    setFeatureState(target: FeatureIdentifier, state: any): void {
         this._checkLoaded();
         const sourceId = target.source;
         const sourceLayer = target.sourceLayer;
-        const sourceCache = this.sourceCaches[sourceId];
+        const tileManager = this.tileManagers[sourceId];
 
-        if (sourceCache === undefined) {
+        if (tileManager === undefined) {
             this.fire(new ErrorEvent(new Error(`The source '${sourceId}' does not exist in the map's style.`)));
             return;
         }
-        const sourceType = sourceCache.getSource().type;
+        const sourceType = tileManager.getSource().type;
         if (sourceType === 'geojson' && sourceLayer) {
             this.fire(new ErrorEvent(new Error('GeoJSON sources cannot have a sourceLayer parameter.')));
             return;
@@ -1147,22 +1392,28 @@ export class Style extends Evented {
         }
         if (target.id === undefined) {
             this.fire(new ErrorEvent(new Error('The feature id parameter must be provided.')));
+            return;
+        }
+        const forbiddenStateKeys = ['__proto__', 'constructor', 'prototype'];
+        if (state && Object.keys(state).some((stateKey: string) => forbiddenStateKeys.includes(stateKey))){
+            this.fire(new ErrorEvent(new Error(`The feature state should not include one of the following keys: ${forbiddenStateKeys}`)));
+            return;
         }
 
-        sourceCache.setFeatureState(sourceLayer, target.id, state);
+        tileManager.setFeatureState(sourceLayer, target.id, state);
     }
 
-    removeFeatureState(target: FeatureIdentifier, key?: string) {
+    removeFeatureState(target: FeatureIdentifier, key?: string): void {
         this._checkLoaded();
         const sourceId = target.source;
-        const sourceCache = this.sourceCaches[sourceId];
+        const tileManager = this.tileManagers[sourceId];
 
-        if (sourceCache === undefined) {
+        if (tileManager === undefined) {
             this.fire(new ErrorEvent(new Error(`The source '${sourceId}' does not exist in the map's style.`)));
             return;
         }
 
-        const sourceType = sourceCache.getSource().type;
+        const sourceType = tileManager.getSource().type;
         const sourceLayer = sourceType === 'vector' ? target.sourceLayer : undefined;
 
         if (sourceType === 'vector' && !sourceLayer) {
@@ -1175,20 +1426,20 @@ export class Style extends Evented {
             return;
         }
 
-        sourceCache.removeFeatureState(sourceLayer, target.id, key);
+        tileManager.removeFeatureState(sourceLayer, target.id, key);
     }
 
-    getFeatureState(target: FeatureIdentifier) {
+    getFeatureState(target: FeatureIdentifier): FeatureState {
         this._checkLoaded();
         const sourceId = target.source;
         const sourceLayer = target.sourceLayer;
-        const sourceCache = this.sourceCaches[sourceId];
+        const tileManager = this.tileManagers[sourceId];
 
-        if (sourceCache === undefined) {
+        if (tileManager === undefined) {
             this.fire(new ErrorEvent(new Error(`The source '${sourceId}' does not exist in the map's style.`)));
             return;
         }
-        const sourceType = sourceCache.getSource().type;
+        const sourceType = tileManager.getSource().type;
         if (sourceType === 'vector' && !sourceLayer) {
             this.fire(new ErrorEvent(new Error('The sourceLayer parameter must be provided for vector source types.')));
             return;
@@ -1197,22 +1448,22 @@ export class Style extends Evented {
             this.fire(new ErrorEvent(new Error('The feature id parameter must be provided.')));
         }
 
-        return sourceCache.getFeatureState(sourceLayer, target.id);
+        return tileManager.getFeatureState(sourceLayer, target.id);
     }
 
-    getTransition() {
-        return extend({duration: 300, delay: 0}, this.stylesheet && this.stylesheet.transition);
+    getTransition(): {duration: number; delay: number} & TransitionSpecification {
+        return extend({duration: 300, delay: 0}, this.stylesheet?.transition);
     }
 
-    serialize(): StyleSpecification {
+    serialize(): StyleSpecification | undefined {
         // We return undefined before we're loaded, following the pattern of Map.getStyle() before
         // the Style object is initialized.
         // Internally, Style._validate() calls Style.serialize() but callers are responsible for
         // calling Style._checkLoaded() first if their validation requires the style to be loaded.
         if (!this._loaded) return;
 
-        const sources = mapObject(this.sourceCaches, (source) => source.serialize());
-        const layers = this._serializeByIds(this._order);
+        const sources = mapObject(this.tileManagers, (source) => source.serialize());
+        const layers = this._serializeByIds(this._order, true);
         const terrain = this.map.getTerrain() || undefined;
         const myStyleSheet = this.stylesheet;
 
@@ -1221,6 +1472,7 @@ export class Style extends Evented {
             name: myStyleSheet.name,
             metadata: myStyleSheet.metadata,
             light: myStyleSheet.light,
+            sky: myStyleSheet.sky,
             center: myStyleSheet.center,
             zoom: myStyleSheet.zoom,
             bearing: myStyleSheet.bearing,
@@ -1228,29 +1480,30 @@ export class Style extends Evented {
             sprite: myStyleSheet.sprite,
             glyphs: myStyleSheet.glyphs,
             transition: myStyleSheet.transition,
+            projection: myStyleSheet.projection,
             sources,
             layers,
             terrain
         },
-        (value) => { return value !== undefined; });
+        (value) => value !== undefined);
     }
 
-    _updateLayer(layer: StyleLayer) {
+    _updateLayer(layer: StyleLayer): void {
         this._updatedLayers[layer.id] = true;
         if (layer.source && !this._updatedSources[layer.source] &&
             //Skip for raster layers (https://github.com/mapbox/mapbox-gl-js/issues/7865)
-            this.sourceCaches[layer.source].getSource().type !== 'raster') {
+            this.tileManagers[layer.source].getSource().type !== 'raster') {
             this._updatedSources[layer.source] = 'reload';
-            this.sourceCaches[layer.source].pause();
+            this.tileManagers[layer.source].pause();
         }
 
-        // upon updating, serilized layer dictionary should be reset.
+        // upon updating, serialized layer dictionary should be reset.
         // When needed, it will be populated with the correct copy again.
         this._serializedLayers = null;
         this._changed = true;
     }
 
-    _flattenAndSortRenderedFeatures(sourceResults: Array<{ [key: string]: Array<{featureIndex: number; feature: MapGeoJSONFeature}> }>) {
+    _flattenAndSortRenderedFeatures(sourceResults: QueryRenderedFeaturesResults[]): MapGeoJSONFeature[] {
         // Feature order is complicated.
         // The order between features in two 2D layers is always determined by layer order.
         // The order between features in two 3D layers is always determined by depth.
@@ -1271,7 +1524,7 @@ export class Style extends Evented {
         const isLayer3D = layerId => this._layers[layerId].type === 'fill-extrusion';
 
         const layerIndex = {};
-        const features3D = [];
+        const features3D: QueryRenderedFeaturesResultsItem[] = [];
         for (let l = this._order.length - 1; l >= 0; l--) {
             const layerId = this._order[l];
             if (isLayer3D(layerId)) {
@@ -1288,10 +1541,10 @@ export class Style extends Evented {
         }
 
         features3D.sort((a, b) => {
-            return b.intersectionZ - a.intersectionZ;
+            return (b.intersectionZ as number) - (a.intersectionZ as number);
         });
 
-        const features = [];
+        const features: MapGeoJSONFeature[] = [];
         for (let l = this._order.length - 1; l >= 0; l--) {
             const layerId = this._order[l];
 
@@ -1318,15 +1571,16 @@ export class Style extends Evented {
         return features;
     }
 
-    queryRenderedFeatures(queryGeometry: any, params: QueryRenderedFeaturesOptions, transform: Transform) {
-        if (params && params.filter) {
+    queryRenderedFeatures(queryGeometry: Point[], params: QueryRenderedFeaturesOptions, transform: IReadonlyTransform): MapGeoJSONFeature[] {
+        if (params?.filter) {
             this._validate(validateStyle.filter, 'queryRenderedFeatures.filter', params.filter, null, params);
         }
 
         const includedSources = {};
-        if (params && params.layers) {
-            if (!Array.isArray(params.layers)) {
-                this.fire(new ErrorEvent(new Error('parameters.layers must be an Array.')));
+        if (params?.layers) {
+            const isArrayOrSet = Array.isArray(params.layers) || params.layers instanceof Set;
+            if (!isArrayOrSet) {
+                this.fire(new ErrorEvent(new Error('parameters.layers must be an Array or a Set of strings')));
                 return [];
             }
             for (const layerId of params.layers) {
@@ -1340,23 +1594,34 @@ export class Style extends Evented {
             }
         }
 
-        const sourceResults = [];
+        const sourceResults: QueryRenderedFeaturesResults[] = [];
 
-        params.availableImages = this._availableImages;
+        params.availableImages = this.imageManager.listImages();
 
         // LayerSpecification is serialized StyleLayer, and this casting is safe.
         const serializedLayers = this._serializedAllLayers() as {[_: string]: StyleLayer};
 
-        for (const id in this.sourceCaches) {
+        const layersAsSet = params.layers instanceof Set ? params.layers : Array.isArray(params.layers) ? new Set(params.layers) : null;
+        const paramsStrict: QueryRenderedFeaturesOptionsStrict = {
+            ...params,
+            layers: layersAsSet,
+            globalState: this._globalState
+        };
+
+        for (const id in this.tileManagers) {
             if (params.layers && !includedSources[id]) continue;
             sourceResults.push(
                 queryRenderedFeatures(
-                    this.sourceCaches[id],
+                    this.tileManagers[id],
                     this._layers,
                     serializedLayers,
                     queryGeometry,
-                    params,
-                    transform)
+                    paramsStrict,
+                    transform,
+                    this.map.terrain ?
+                        (id: OverscaledTileID, x: number, y: number) =>
+                            this.map.terrain.getElevation(id, x, y) :
+                        undefined)
             );
         }
 
@@ -1367,9 +1632,9 @@ export class Style extends Evented {
                 queryRenderedSymbols(
                     this._layers,
                     serializedLayers,
-                    this.sourceCaches,
+                    this.tileManagers,
                     queryGeometry,
-                    params,
+                    paramsStrict,
                     this.placement.collisionIndex,
                     this.placement.retainedQueryData)
             );
@@ -1381,19 +1646,19 @@ export class Style extends Evented {
     querySourceFeatures(
         sourceID: string,
         params?: QuerySourceFeatureOptions
-    ) {
-        if (params && params.filter) {
+    ): GeoJSONFeature[] {
+        if (params?.filter) {
             this._validate(validateStyle.filter, 'querySourceFeatures.filter', params.filter, null, params);
         }
-        const sourceCache = this.sourceCaches[sourceID];
-        return sourceCache ? querySourceFeatures(sourceCache, params) : [];
+        const tileManager = this.tileManagers[sourceID];
+        return tileManager ? querySourceFeatures(tileManager, params ? {...params, globalState: this._globalState} : {globalState: this._globalState}) : [];
     }
 
-    getLight() {
+    getLight(): LightSpecification {
         return this.light.getLight();
     }
 
-    setLight(lightOptions: LightSpecification, options: StyleSetterOptions = {}) {
+    setLight(lightOptions: LightSpecification, options: StyleSetterOptions = {}): void {
         this._checkLoaded();
 
         const light = this.light.getLight();
@@ -1407,7 +1672,7 @@ export class Style extends Evented {
         if (!_update) return;
 
         const parameters = {
-            now: browser.now(),
+            now: now(),
             transition: extend({
                 duration: 300,
                 delay: 0
@@ -1418,21 +1683,81 @@ export class Style extends Evented {
         this.light.updateTransitions(parameters);
     }
 
-    _validate(validate: Validator, key: string, value: any, props: any, options: {
-        validate?: boolean;
-    } = {}) {
-        if (options && options.validate === false) {
-            return false;
+    getProjection(): ProjectionSpecification {
+        return this.stylesheet?.projection;
+    }
+
+    setProjection(projection?: ProjectionSpecification): void {
+        this._checkLoaded();
+        const resolvedProjection = projection ?? {type: 'mercator'};
+        this.stylesheet.projection = projection;
+        if (this.projection) {
+            if (this.projection.name === resolvedProjection.type) {
+                return;
+            }
+            this.projection.destroy();
+            delete this.projection;
         }
-        return emitValidationErrors(this, validate.call(validateStyle, extend({
+        this._setProjectionInternal(resolvedProjection.type);
+    }
+
+    getSky(): SkySpecification {
+        return this.stylesheet?.sky;
+    }
+
+    setSky(skyOptions?: SkySpecification, options: StyleSetterOptions = {}): void {
+        this._checkLoaded();
+        const sky = this.getSky();
+
+        let update = false;
+        if (!skyOptions && !sky) return;
+
+        if (skyOptions && !sky) {
+            update = true;
+        } else if (!skyOptions && sky) {
+            update = true;
+        } else {
+            for (const key in skyOptions) {
+                if (!deepEqual(skyOptions[key], sky[key])) {
+                    update = true;
+                    break;
+                }
+            }
+        }
+        if (!update) return;
+
+        const parameters = {
+            now: now(),
+            transition: extend({
+                duration: 300,
+                delay: 0
+            }, this.stylesheet.transition)
+        };
+
+        this.stylesheet.sky = skyOptions;
+        this.sky.setSky(skyOptions, options);
+        this.sky.updateTransitions(parameters);
+    }
+
+    _setProjectionInternal(name: ProjectionSpecification['type']): void {
+        const projectionObjects = createProjectionFromName(name, this.map._camera?.transform.constrainOverride, this._globalState);
+        this.projection = projectionObjects.projection;
+        this.map.migrateProjection(projectionObjects.transform, projectionObjects.cameraHelper);
+        for (const key in this.tileManagers) {
+            this.tileManagers[key].reload();
+        }
+    }
+
+    _validate(validate: Validator, key: string, value: any, props: any, options: StyleSetterOptions = {}): boolean {
+        return validateAndEmit(this, validate, {
             key,
             style: this.serialize(),
             value,
-            styleSpec
-        }, props)));
+            ...props
+        }, options);
     }
 
-    _remove(mapRemoved: boolean = true) {
+    _remove(mapRemoved: boolean = true): void {
         if (this._frameRequest) {
             this._frameRequest.abort();
             this._frameRequest = null;
@@ -1445,43 +1770,46 @@ export class Style extends Evented {
             this._spriteRequest.abort();
             this._spriteRequest = null;
         }
-        rtlMainThreadPluginFactory().off('pluginStateChange', this._rtlTextPluginStateChange);
+        rtlMainThreadPluginFactory().off(RTLPluginLoadedEventName, this._rtlPluginLoaded);
         for (const layerId in this._layers) {
             const layer: StyleLayer = this._layers[layerId];
             layer.setEventedParent(null);
         }
-        for (const id in this.sourceCaches) {
-            const sourceCache = this.sourceCaches[id];
-            sourceCache.setEventedParent(null);
-            sourceCache.onRemove(this.map);
+        for (const id in this.tileManagers) {
+            const tileManager = this.tileManagers[id];
+            tileManager.setEventedParent(null);
+            tileManager.onRemove(this.map);
         }
         this.imageManager.setEventedParent(null);
         this.setEventedParent(null);
+        if (mapRemoved) {
+            this.dispatcher.broadcast(MessageType.removeMap, undefined);
+        }
         this.dispatcher.remove(mapRemoved);
     }
 
-    _clearSource(id: string) {
-        this.sourceCaches[id].clearTiles();
+    _clearSource(id: string): void {
+        this.tileManagers[id].clearTiles();
     }
 
-    _reloadSource(id: string) {
-        this.sourceCaches[id].resume();
-        this.sourceCaches[id].reload();
+    _reloadSource(id: string): void {
+        this.tileManagers[id].resume();
+        this.tileManagers[id].reload();
     }
 
-    _updateSources(transform: Transform) {
-        for (const id in this.sourceCaches) {
-            this.sourceCaches[id].update(transform, this.map.terrain);
+    _updateSources(transform: ITransform): void {
+        for (const id in this.tileManagers) {
+            this.tileManagers[id].update(transform, this.map.terrain);
         }
     }
 
-    _generateCollisionBoxes() {
-        for (const id in this.sourceCaches) {
+    _generateCollisionBoxes(): void {
+        for (const id in this.tileManagers) {
             this._reloadSource(id);
         }
     }
 
-    _updatePlacement(transform: Transform, showCollisionBoxes: boolean, fadeDuration: number, crossSourceCollisions: boolean, forceFullPlacement: boolean = false) {
+    _updatePlacement(transform: ITransform, showCollisionBoxes: boolean, fadeDuration: number, crossSourceCollisions: boolean, forceFullPlacement: boolean = false): boolean {
         let symbolBucketsChanged = false;
         let placementCommitted = false;
 
@@ -1492,14 +1820,14 @@ export class Style extends Evented {
             if (styleLayer.type !== 'symbol') continue;
 
             if (!layerTiles[styleLayer.source]) {
-                const sourceCache = this.sourceCaches[styleLayer.source];
-                layerTiles[styleLayer.source] = sourceCache.getRenderableIds(true)
-                    .map((id) => sourceCache.getTileByID(id))
+                const tileManager = this.tileManagers[styleLayer.source];
+                layerTiles[styleLayer.source] = tileManager.getRenderableIds(true)
+                    .map((id) => tileManager.getTileByID(id))
                     .sort((a, b) => (b.tileID.overscaledZ - a.tileID.overscaledZ) || (a.tileID.isLessThan(b.tileID) ? -1 : 1));
             }
 
             const layerBucketsChanged = this.crossTileSymbolIndex.addLayer(styleLayer, layerTiles[styleLayer.source], transform.center.lng);
-            symbolBucketsChanged = symbolBucketsChanged || layerBucketsChanged;
+            symbolBucketsChanged ||= layerBucketsChanged;
         }
         this.crossTileSymbolIndex.pruneUnusedLayers(this._order);
 
@@ -1509,9 +1837,9 @@ export class Style extends Evented {
         // We need to restart placement to keep layer indices in sync.
         // Also force full placement when fadeDuration === 0 to ensure that newly loaded
         // tiles will fully display symbols in their first frame
-        forceFullPlacement = forceFullPlacement || this._layerOrderChanged || fadeDuration === 0;
+        forceFullPlacement ||= this._layerOrderChanged || fadeDuration === 0;
 
-        if (forceFullPlacement || !this.pauseablePlacement || (this.pauseablePlacement.isDone() && !this.placement.stillRecent(browser.now(), transform.zoom))) {
+        if (forceFullPlacement || !this.pauseablePlacement || (this.pauseablePlacement.isDone() && !this.placement.stillRecent(now(), transform.zoom))) {
             this.pauseablePlacement = new PauseablePlacement(transform, this.map.terrain, this._order, forceFullPlacement, showCollisionBoxes, fadeDuration, crossSourceCollisions, this.placement);
             this._layerOrderChanged = false;
         }
@@ -1526,7 +1854,7 @@ export class Style extends Evented {
             this.pauseablePlacement.continuePlacement(this._order, this._layers, layerTiles);
 
             if (this.pauseablePlacement.isDone()) {
-                this.placement = this.pauseablePlacement.commit(browser.now());
+                this.placement = this.pauseablePlacement.commit(now());
                 placementCommitted = true;
             }
 
@@ -1546,56 +1874,55 @@ export class Style extends Evented {
             }
         }
 
-        // needsRender is false when we have just finished a placement that didn't change the visibility of any symbols
-        const needsRerender = !this.pauseablePlacement.isDone() || this.placement.hasTransitions(browser.now());
-        return needsRerender;
+        // false when we have just finished a placement that didn't change the visibility of any symbols
+        return !this.pauseablePlacement.isDone() || this.placement.hasTransitions(now());
     }
 
-    _releaseSymbolFadeTiles() {
-        for (const id in this.sourceCaches) {
-            this.sourceCaches[id].releaseSymbolFadeTiles();
+    _releaseSymbolFadeTiles(): void {
+        for (const id in this.tileManagers) {
+            this.tileManagers[id].releaseSymbolFadeTiles();
         }
     }
 
     // Callbacks from web workers
 
-    async getImages(mapId: string | number, params: GetImagesParamerters): Promise<GetImagesResponse> {
+    async getImages(mapId: string | number, params: GetImagesParameters): Promise<GetImagesResponse> {
         const images = await this.imageManager.getImages(params.icons);
 
         // Apply queued image changes before setting the tile's dependencies so that the tile
         // is not reloaded unnecessarily. Without this forced update the reload could happen in cases
         // like this one:
         // - icons contains "my-image"
-        // - imageManager.getImages(...) triggers `onstyleimagemissing`
-        // - the user adds "my-image" within the callback
+        // - imageManager.getImages(...) resolves "my-image" with a missing-image resolver
         // - addImage adds "my-image" to this._changedImages
         // - the next frame triggers a reload of this tile even though it already has the latest version
         this._updateTilesForChangedImages();
 
-        const sourceCache = this.sourceCaches[params.source];
-        if (sourceCache) {
-            sourceCache.setDependencies(params.tileID.key, params.type, params.icons);
+        const tileManager = this.tileManagers[params.source];
+        if (tileManager) {
+            tileManager.setDependencies(params.tileID.key, params.type, params.icons);
         }
         return images;
     }
 
-    async getGlyphs(mapId: string | number, params: GetGlyphsParamerters): Promise<GetGlyphsResponse> {
-        const glypgs = await this.glyphManager.getGlyphs(params.stacks);
-        const sourceCache = this.sourceCaches[params.source];
-        if (sourceCache) {
+    async getGlyphs(mapId: string | number, params: GetGlyphsParameters): Promise<GetGlyphsResponse> {
+        const glyphs = await this.glyphManager.getGlyphs(params.stacks);
+        const tileManager = this.tileManagers[params.source];
+        if (tileManager) {
             // we are not setting stacks as dependencies since for now
             // we just need to know which tiles have glyph dependencies
-            sourceCache.setDependencies(params.tileID.key, params.type, ['']);
+            tileManager.setDependencies(params.tileID.key, params.type, ['']);
         }
-        return glypgs;
+        return glyphs;
     }
 
-    getGlyphsUrl() {
+    getGlyphsUrl(): string | null {
         return this.stylesheet.glyphs || null;
     }
 
-    setGlyphs(glyphsUrl: string | null, options: StyleSetterOptions = {}) {
+    setGlyphs(glyphsUrl: string | null | undefined, options: StyleSetterOptions = {}): void {
         this._checkLoaded();
+
         if (glyphsUrl && this._validate(validateStyle.glyphs, 'glyphs', glyphsUrl, null, options)) {
             return;
         }
@@ -1606,6 +1933,14 @@ export class Style extends Evented {
         this.glyphManager.setURL(glyphsUrl);
     }
 
+    async getDashes(mapId: string | number, params: GetDashesParameters): Promise<GetDashesResponse> {
+        const result: GetDashesResponse = {};
+        for (const [key, dash] of Object.entries(params.dashes)) {
+            result[key] = this.lineAtlas.getDash(dash.dasharray, dash.round);
+        }
+        return result;
+    }
+
     /**
      * Add a sprite.
      *
@@ -1614,7 +1949,7 @@ export class Style extends Evented {
      * @param options - The style setter options
      * @param completion - The completion handler
      */
-    addSprite(id: string, url: string, options: StyleSetterOptions = {}, completion?: (err: Error) => void) {
+    addSprite(id: string, url: string, options: StyleSetterOptions = {}, completion?: (err: Error) => void): void {
         this._checkLoaded();
 
         const spriteToAdd = [{id, url}];
@@ -1635,7 +1970,7 @@ export class Style extends Evented {
      *
      * @param id - the id of the sprite to remove
      */
-    removeSprite(id: string) {
+    removeSprite(id: string): void {
         this._checkLoaded();
 
         const internalSpriteRepresentation = coerceSpriteToArray(this.stylesheet.sprite);
@@ -1645,21 +1980,15 @@ export class Style extends Evented {
             return;
         }
 
-        if (this._spritesImagesIds[id]) {
-            for (const imageId of this._spritesImagesIds[id]) {
-                this.imageManager.removeImage(imageId);
-                this._changedImages[imageId] = true;
-            }
-        }
+        const changedImages = this.imageManager.removeSpriteImages(id);
+        this._markImagesChanged(changedImages);
 
         internalSpriteRepresentation.splice(internalSpriteRepresentation.findIndex(sprite => sprite.id === id), 1);
         this.stylesheet.sprite = internalSpriteRepresentation.length > 0 ? internalSpriteRepresentation : undefined;
 
-        delete this._spritesImagesIds[id];
-        this._availableImages = this.imageManager.listImages();
+        this._imagesListDirty = true;
         this._changed = true;
-        this.dispatcher.broadcast('setImages', this._availableImages);
-        this.fire(new Event('data', {dataType: 'style'}));
+        this.fire(new MapStyleDataEvent('data'));
     }
 
     /**
@@ -1667,7 +1996,7 @@ export class Style extends Evented {
      *
      * @returns empty array when no sprite is set; id-url pairs otherwise
      */
-    getSprite() {
+    getSprite(): Array<{id: string; url: string}> {
         return coerceSpriteToArray(this.stylesheet.sprite);
     }
 
@@ -1678,7 +2007,7 @@ export class Style extends Evented {
      * @param options - style setter options
      * @param completion - the completion handler
      */
-    setSprite(sprite: SpriteSpecification, options: StyleSetterOptions = {}, completion?: (err: Error) => void) {
+    setSprite(sprite: SpriteSpecification, options: StyleSetterOptions = {}, completion?: (err: Error) => void): void {
         this._checkLoaded();
 
         if (sprite && this._validate(validateStyle.sprite, 'sprite', sprite, null, options)) {
@@ -1695,5 +2024,63 @@ export class Style extends Evented {
                 completion(null);
             }
         }
+    }
+
+    /**
+     * Destroys all internal resources of the style (sources, images, layers, etc.)
+     */
+    destroy(): void {
+        // cancel any pending requests
+        if (this._frameRequest) {
+            this._frameRequest.abort();
+            this._frameRequest = null;
+        }
+        if (this._loadStyleRequest) {
+            this._loadStyleRequest.abort();
+            this._loadStyleRequest = null;
+        }
+        if (this._spriteRequest) {
+            this._spriteRequest.abort();
+            this._spriteRequest = null;
+        }
+
+        // remove sourcecaches
+        for (const id in this.tileManagers) {
+            const tileManager = this.tileManagers[id];
+            tileManager.setEventedParent(null);
+            tileManager.onRemove(this.map);
+        }
+        this.tileManagers = {};
+
+        // Destroy imageManager and clear images
+        if (this.imageManager) {
+            this.imageManager.setEventedParent(null);
+            this.imageManager.destroy();
+            this.patternAtlas.destroy();
+        }
+
+        // Destroy glyphManager
+        if (this.glyphManager) {
+            this.glyphManager.destroy();
+        }
+
+        // Remove layers
+        for (const layerId in this._layers) {
+            const layer = this._layers[layerId];
+            layer.setEventedParent(null);
+            if (layer.onRemove) layer.onRemove(this.map);
+        }
+
+        // reset internal state
+        this._setInitialValues();
+
+        // Remove event listeners
+        this.setEventedParent(null);
+        this.dispatcher.unregisterMessageHandler(MessageType.getGlyphs);
+        this.dispatcher.unregisterMessageHandler(MessageType.getImages);
+        this.dispatcher.unregisterMessageHandler(MessageType.getDashes);
+        this.dispatcher.remove(true);
+        this._listeners = {};
+        this._oneTimeListeners = {};
     }
 }

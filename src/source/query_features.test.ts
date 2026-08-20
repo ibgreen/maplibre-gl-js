@@ -1,30 +1,31 @@
+import {describe, test, expect} from 'vitest';
 import {
     queryRenderedFeatures,
     querySourceFeatures
-} from './query_features';
-import {SourceCache} from './source_cache';
-import {Transform} from '../geo/transform';
-import Point from '@mapbox/point-geometry';
+} from './query_features.ts';
+import {TileManager} from '../tile/tile_manager.ts';
+import type Point from '@mapbox/point-geometry';
+import {MercatorTransform} from '../geo/projection/mercator_transform.ts';
 
-describe('QueryFeatures#rendered', () => {
+describe('QueryFeatures.rendered', () => {
     test('returns empty object if source returns no tiles', () => {
-        const mockSourceCache = {tilesIn () { return []; }} as any as SourceCache;
-        const transform = new Transform();
-        const result = queryRenderedFeatures(mockSourceCache, {}, undefined, [] as Point[], undefined, transform);
+        const mockTileManager = {tilesIn () { return []; }} as any as TileManager;
+        const transform = new MercatorTransform();
+        const result = queryRenderedFeatures(mockTileManager, {}, undefined, [] as Point[], undefined, transform, undefined);
         expect(result).toEqual({});
     });
 
 });
 
-describe('QueryFeatures#source', () => {
+describe('QueryFeatures.source', () => {
     test('returns empty result when source has no features', () => {
-        const sourceCache = new SourceCache('test', {
+        const tileManager = new TileManager('test', {
             type: 'geojson',
             data: {type: 'FeatureCollection', features: []}
         }, {
             getActor() {}
         } as any);
-        const result = querySourceFeatures(sourceCache, {});
+        const result = querySourceFeatures(tileManager, {});
         expect(result).toEqual([]);
     });
 

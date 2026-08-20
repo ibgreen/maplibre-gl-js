@@ -1,18 +1,20 @@
-import {VectorTileSource} from '../source/vector_tile_source';
-import {RasterTileSource} from '../source/raster_tile_source';
-import {RasterDEMTileSource} from '../source/raster_dem_tile_source';
-import {GeoJSONSource} from '../source/geojson_source';
-import {VideoSource} from '../source/video_source';
-import {ImageSource} from '../source/image_source';
-import {CanvasSource} from '../source/canvas_source';
-import {Dispatcher, getGlobalDispatcher} from '../util/dispatcher';
+import {VectorTileSource} from '../source/vector_tile_source.ts';
+import {RasterTileSource} from '../source/raster_tile_source.ts';
+import {RasterDEMTileSource} from '../source/raster_dem_tile_source.ts';
+import {GeoJSONSource, type GeoJSONSourceShouldReloadTileOptions} from '../source/geojson_source.ts';
+import {VideoSource} from '../source/video_source.ts';
+import {ImageSource} from '../source/image_source.ts';
+import {CanvasSource} from '../source/canvas_source.ts';
+import {type Dispatcher} from '../util/dispatcher.ts';
 
 import type {SourceSpecification} from '@maplibre/maplibre-gl-style-spec';
-import type {Event, Evented} from '../util/evented';
-import type {Map} from '../ui/map';
-import type {Tile} from './tile';
-import type {OverscaledTileID, CanonicalTileID} from './tile_id';
-import type {CanvasSourceSpecification} from '../source/canvas_source';
+import type {Event, Evented} from '../util/evented.ts';
+import type {Map} from '../ui/map.ts';
+import type {Tile} from '../tile/tile.ts';
+import type {OverscaledTileID, CanonicalTileID} from '../tile/tile_id.ts';
+import type {LoadTileResult} from '../source/vector_tile_source.ts';
+import type {CanvasSourceSpecification} from '../source/canvas_source.ts';
+import {type CalculateTileZoomFunction} from '../geo/projection/covering_tiles.ts';
 
 const registeredSources = {} as {[key:string]: SourceClass};
 
@@ -20,7 +22,7 @@ const registeredSources = {} as {[key:string]: SourceClass};
  * The `Source` interface must be implemented by each source type, including "core" types (`vector`, `raster`,
  * `video`, etc.) and all custom, third-party types.
  *
- * @event `data` - Fired with `{dataType: 'source', sourceDataType: 'metadata'}` to indicate that any necessary metadata
+ * **Event** `data` - Fired with `{dataType: 'source', sourceDataType: 'metadata'}` to indicate that any necessary metadata
  * has been loaded so that it's okay to call `loadTile`; and with `{dataType: 'source', sourceDataType: 'content'}`
  * to indicate that the source data has changed, so that any current caches should be flushed.
  *
@@ -61,9 +63,9 @@ export interface Source {
      * `true` if tiles should be sent back to the worker for each overzoomed zoom level, `false` if not.
      */
     reparseOverscaled?: boolean;
-    vectorLayerIds?: Array<string>;
+    vectorLayerIds?: string[];
     /**
-     * True if the source has transiotion, false otherwise.
+     * True if the source has transition, false otherwise.
      */
     hasTransition(): boolean;
     /**
@@ -90,7 +92,7 @@ export interface Source {
      * In most cases it will defer the work to the relevant worker source.
      * @param tile - The tile to load
      */
-    loadTile(tile: Tile): Promise<void>;
+    loadTile(tile: Tile): Promise<LoadTileResult | void>;
     /**
      * True is the tile is part of the source, false otherwise.
      * @param tileID - The tile ID
@@ -116,25 +118,24 @@ export interface Source {
      * Allows to execute a prepare step before the source is used.
      */
     prepare?(): void;
-}
-
-/**
- * A supporting type to the source definition
- */
-type SourceStatics = {
-    /*
-     * An optional URL to a script which, when run by a Worker, registers a {@link WorkerSource}
-     * implementation for this Source type by calling `self.registerWorkerSource(workerSource: WorkerSource)`.
+    /**
+     * Optional function to redefine how tiles are loaded at high pitch angles.
      */
-    workerSourceURL?: URL;
-};
+    calculateTileZoom?: CalculateTileZoomFunction;
+    /**
+     * Optional function to determine whether a tile should be reloaded, given a
+     * set of options associated with a `MapSourceDataChangedEvent`.
+     * @internal
+     */
+    shouldReloadTile?(tile: Tile, options: GeoJSONSourceShouldReloadTileOptions): boolean;
+}
 
 /**
  * A general definition of a {@link Source} class for factory usage
  */
 export type SourceClass = {
     new (id: string, specification: SourceSpecification | CanvasSourceSpecification, dispatcher: Dispatcher, eventedParent: Evented): Source;
-} & SourceStatics;
+};
 
 /**
  * Creates a tiled data source instance given an options object.
@@ -183,16 +184,15 @@ const setSourceType = (name: string, type: SourceClass) => {
     registeredSources[name] = type;
 };
 
+/**
+ * Adds a custom source type, making it available for use with {@link Map.addSource}.
+ * @param name - The name of the source type; source definition objects use this name in the `{type: ...}` field.
+ * @param SourceType - A {@link SourceClass} - which is a constructor for the `Source` interface.
+ * @returns a promise that is resolved when the source type is ready or rejected with an error.
+ */
 export const addSourceType = async (name: string, SourceType: SourceClass): Promise<void> => {
     if (getSourceType(name)) {
         throw new Error(`A source type called "${name}" already exists.`);
     }
-
     setSourceType(name, SourceType);
-
-    if (!SourceType.workerSourceURL) {
-        return;
-    }
-    const dispatcher = getGlobalDispatcher();
-    await dispatcher.broadcast('loadWorkerSource', SourceType.workerSourceURL.toString());
 };
