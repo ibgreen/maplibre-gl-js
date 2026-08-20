@@ -19,10 +19,21 @@ export type LumaRendererOptions = {
      * @defaultValue 'auto'
      */
     deviceType?: LumaDeviceType;
+    /**
+     * Receives errors reported by the luma device, including asynchronous
+     * WebGPU validation and command-submission failures.
+     *
+     * Returning a truthy value suppresses luma's default console report.
+     */
+    onError?: (error: Error, context?: unknown) => unknown;
 };
 
 /** Creates a backend-specific luma device without using global adapter registration. */
-async function createDevice(options: RendererFactoryOptions, deviceType: Exclude<LumaDeviceType, 'auto'>) {
+async function createDevice(
+    options: RendererFactoryOptions,
+    deviceType: Exclude<LumaDeviceType, 'auto'>,
+    onError?: LumaRendererOptions['onError']
+) {
     const common = {
         waitForPageLoad: false,
         createCanvasContext: {
@@ -33,7 +44,8 @@ async function createDevice(options: RendererFactoryOptions, deviceType: Exclude
         },
         powerPreference: options.canvasContextAttributes.powerPreference,
         failIfMajorPerformanceCaveat: options.canvasContextAttributes.failIfMajorPerformanceCaveat,
-        webgl: options.canvasContextAttributes
+        webgl: options.canvasContextAttributes,
+        ...(onError ? {onError} : {})
     };
 
     if (deviceType === 'webgpu') {
@@ -46,9 +58,10 @@ async function createDevice(options: RendererFactoryOptions, deviceType: Exclude
 }
 
 /** Initializes the renderer, including the explicit automatic fallback policy. */
-async function initializeLumaRenderer(options: RendererFactoryOptions, deviceType: LumaDeviceType): Promise<RendererInitialization> {
+async function initializeLumaRenderer(options: RendererFactoryOptions, rendererOptions: LumaRendererOptions): Promise<RendererInitialization> {
+    const deviceType = rendererOptions.deviceType || 'auto';
     return selectLumaDevice(deviceType, async (selectedType) => {
-        const device = await createDevice(options, selectedType);
+        const device = await createDevice(options, selectedType, rendererOptions.onError);
         try {
             if (options.signal.aborted) throw new DOMException('Renderer initialization was aborted', 'AbortError');
             const backend = new LumaRendererBackend(device);
@@ -76,6 +89,6 @@ export function createLumaRenderer(options: LumaRendererOptions = {}): MapRender
         throw new Error(`Invalid luma device type: ${deviceType}`);
     }
     return createMapRenderer({
-        initialize: (factoryOptions) => initializeLumaRenderer(factoryOptions, deviceType)
+        initialize: (factoryOptions) => initializeLumaRenderer(factoryOptions, options)
     });
 }

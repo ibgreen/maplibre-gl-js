@@ -90,6 +90,7 @@ select:focus-visible {
 
 .status-row {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 7px;
     margin-top: 13px;
@@ -126,6 +127,56 @@ select:focus-visible {
     color: #64748b;
     font-variant-numeric: tabular-nums;
     font-weight: 550;
+}
+
+.diagnostics {
+    margin-top: 10px;
+    border: 1px solid #d3dae4;
+    border-radius: 7px;
+    background: #f8fafc;
+    color: #475569;
+    font-size: 11px;
+}
+
+.diagnostics[open] {
+    border-color: #f1a7a7;
+    background: #fff7f7;
+}
+
+.diagnostics summary {
+    padding: 7px 9px;
+    cursor: pointer;
+    font-weight: 650;
+}
+
+.diagnostics[open] summary {
+    color: #b91c1c;
+}
+
+.diagnostics-body {
+    padding: 0 9px 9px;
+}
+
+.diagnostics button {
+    display: block;
+    margin: 0 0 6px auto;
+    padding: 3px 7px;
+    border: 1px solid #aab5c4;
+    border-radius: 5px;
+    background: #fff;
+    color: #475569;
+    font: inherit;
+    cursor: pointer;
+}
+
+.diagnostics pre {
+    max-height: min(240px, 35vh);
+    margin: 0;
+    overflow: auto;
+    color: #7f1d1d;
+    font: 10px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
 }
 
 .note {

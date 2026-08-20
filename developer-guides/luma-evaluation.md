@@ -29,12 +29,14 @@ This split follows the review guidance on [PR #7411](https://github.com/maplibre
 
 Bundle size is measured as a consumer build rather than from the optional entry in isolation. One multi-entry production bundle exports `Map` for the classic scenario and exports both `Map` and `createLumaRenderer` for the luma scenarios. The report follows static imports from each entry, then adds the selected lazy device implementation. Shared chunks are counted once.
 
+**The luma rows are additive builds: each still includes MapLibre's complete classic WebGL renderer. They measure the current cost of adding luma, not the size of a luma replacement after classic WebGL is removed.**
+
 | Scenario | Minified | Gzip | Brotli | Gzip delta vs classic |
 | --- | ---: | ---: | ---: | ---: |
 | Classic | 940.0 kB | 240.9 kB | 199.1 kB | — |
-| Luma + WebGL2 | 1,221.4 kB | 317.3 kB | 265.7 kB | +76.4 kB |
-| Luma + WebGPU | 1,376.0 kB | 339.2 kB | 283.6 kB | +98.3 kB |
-| Luma + both device implementations | 1,501.6 kB | 374.3 kB | 313.7 kB | +133.4 kB |
+| Classic + luma WebGL2 | 1,221.4 kB | 317.3 kB | 265.7 kB | +76.4 kB |
+| Classic + luma WebGPU | 1,376.0 kB | 339.2 kB | 283.6 kB | +98.3 kB |
+| Classic + both luma device implementations | 1,501.6 kB | 374.3 kB | 313.7 kB | +133.4 kB |
 
 These numbers cover minified main-thread JavaScript. They exclude the MapLibre worker, CSS, map styles, tiles, and application code because those costs are common to every scenario. Each generated JavaScript chunk is compressed separately with gzip level 9 and Brotli quality 11, matching how split chunks are transferred and cached. The `luma-both` case models an application that fetches both lazy implementations, such as a failed WebGPU attempt followed by WebGL2 fallback.
 
@@ -72,6 +74,8 @@ const map = new Map({
 ```
 
 `deviceType` accepts `auto`, `webgl2`, or `webgpu`. Automatic selection tries WebGPU first and falls back only if initialization fails. Explicit selections never silently change APIs. Renderer initialization may be asynchronous; the existing `load` and `error` events report readiness and failure.
+
+The factory also accepts an optional `onError(error, context)` callback. It is passed to the luma `Device` and reports asynchronous validation and command-submission failures that may not reject renderer initialization. Return a truthy value only when the application has fully handled the error and wants to suppress luma's default console report. The renderer lab displays this callback together with MapLibre errors, `window.onerror`, and unhandled promise rejections in its on-screen diagnostics panel, which is useful when testing mobile browsers without remote developer tools.
 
 The [renderer lab](https://ibgreen.github.io/maplibre-gl-js/) compares classic WebGL, luma WebGL2, and luma WebGPU with CARTO vector and raster basemaps. To run it locally after installing dependencies:
 

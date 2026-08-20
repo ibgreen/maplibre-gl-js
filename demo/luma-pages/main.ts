@@ -26,11 +26,17 @@ const rendererSelect = getElement<HTMLSelectElement>('renderer-select');
 const statusElement = getElement<HTMLSpanElement>('status');
 const statusIndicator = getElement<HTMLSpanElement>('status-indicator');
 const performanceElement = getElement<HTMLSpanElement>('performance');
+const diagnosticsElement = getElement<HTMLDetailsElement>('diagnostics');
+const diagnosticsSummaryElement = getElement<HTMLElement>('diagnostics-summary');
+const diagnosticsLogElement = getElement<HTMLPreElement>('diagnostics-log');
+const diagnosticsClearElement = getElement<HTMLButtonElement>('diagnostics-clear');
 
 let map: maplibregl.Map | null = null;
 let renderGeneration = 0;
 let lastRenderTime = 0;
 let smoothedFrameTime = 0;
+let diagnosticEntries: string[] = [];
+let lastDiagnosticKey = '';
 
 maplibregl.setWorkerUrl(new URL('maplibre-gl-worker.mjs', document.baseURI).href);
 
@@ -77,6 +83,53 @@ function setStatus(state: 'loading' | 'ready' | 'error', message: string, detail
     statusIndicator.dataset.state = state;
 }
 
+/** Formats an error-like browser value without assuming it is serializable. */
+function formatDiagnosticValue(value: unknown): string {
+    if (value instanceof Error) return value.stack || `${value.name}: ${value.message}`;
+    if (typeof value === 'string') return value;
+    try {
+        return JSON.stringify(value, null, 2) || String(value);
+    } catch {
+        return String(value);
+    }
+}
+
+/** Returns a compact description of the luma object that reported an error. */
+function formatDiagnosticContext(context: unknown): string {
+    if (!context) return '';
+    const description = String(context);
+    if (description !== '[object Object]') return description;
+    return (context as {constructor?: {name?: string}}).constructor?.name || description;
+}
+
+/** Adds an error to the visible diagnostics panel and opens it for mobile QA. */
+function reportDiagnostic(source: string, error: unknown, context?: unknown): void {
+    const timestamp = new Date().toISOString().slice(11, 23);
+    const contextDescription = formatDiagnosticContext(context);
+    const errorDescription = formatDiagnosticValue(error);
+    const diagnosticKey = [source, errorDescription, contextDescription].join('\n');
+    const entry = [`[${timestamp}] ${source}`, errorDescription, contextDescription && `Context: ${contextDescription}`]
+        .filter(Boolean)
+        .join('\n');
+    // Keep the panel useful when a failing tile or frame reports the same error repeatedly.
+    if (lastDiagnosticKey === diagnosticKey) return;
+    lastDiagnosticKey = diagnosticKey;
+    diagnosticEntries.push(entry);
+    diagnosticEntries = diagnosticEntries.slice(-20);
+    diagnosticsLogElement.textContent = diagnosticEntries.join('\n\n');
+    diagnosticsSummaryElement.textContent = `Diagnostics · ${diagnosticEntries.length} error${diagnosticEntries.length === 1 ? '' : 's'}`;
+    diagnosticsElement.open = true;
+}
+
+/** Clears errors captured during the current demo session. */
+function clearDiagnostics(): void {
+    diagnosticEntries = [];
+    lastDiagnosticKey = '';
+    diagnosticsLogElement.textContent = '';
+    diagnosticsSummaryElement.textContent = 'Diagnostics · no errors captured';
+    diagnosticsElement.open = false;
+}
+
 /** Resets the interactive frame-time readout when the selected renderer changes. */
 function resetPerformanceMeasurement(): void {
     lastRenderTime = 0;
@@ -117,7 +170,10 @@ async function renderMap(): Promise<void> {
 
     const renderer = rendererSelect.value as RendererType;
     const rendererOptions: Pick<MapOptions, 'renderer'> | Record<string, never> = renderer === 'maplibre' ? {} : {
-        renderer: createLumaRenderer({deviceType: renderer})
+        renderer: createLumaRenderer({
+            deviceType: renderer,
+            onError: (error, context) => reportDiagnostic('luma.gl device onError', error, context)
+        })
     };
     const nextMap = new maplibregl.Map({
         container: 'map',
@@ -135,6 +191,7 @@ async function renderMap(): Promise<void> {
         if (generation !== renderGeneration) return;
         const message = event.error?.message || String(event.error);
         setStatus('error', 'Renderer error', message);
+        reportDiagnostic('MapLibre error event', event.error);
     });
 
     try {
@@ -145,6 +202,7 @@ async function renderMap(): Promise<void> {
     } catch (error) {
         if (generation !== renderGeneration) return;
         setStatus('error', 'Initialization failed', error instanceof Error ? error.message : String(error));
+        reportDiagnostic('Renderer initialization', error);
     }
 
     const url = new URL(location.href);
@@ -167,4 +225,13 @@ if (requestedRenderer && ['maplibre', 'webgl2', 'webgpu'].includes(requestedRend
 
 basemapSelect.addEventListener('change', renderMap);
 rendererSelect.addEventListener('change', renderMap);
+diagnosticsClearElement.addEventListener('click', clearDiagnostics);
+window.onerror = (message, source, line, column, error) => {
+    const location = source ? `${source}:${line || 0}:${column || 0}` : undefined;
+    reportDiagnostic('window.onerror', error || message, location);
+    return false;
+};
+window.addEventListener('unhandledrejection', (event) => {
+    reportDiagnostic('unhandled promise rejection', event.reason);
+});
 void renderMap();

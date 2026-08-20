@@ -263,6 +263,7 @@ async function printReport(): Promise<void> {
     const classicRendererSavings = await estimateClassicRendererSavings();
     const classic = report.classic;
 
+    console.log('> The luma scenarios are additive: each still includes MapLibre\'s complete classic WebGL renderer.\n');
     console.log('| Scenario | Minified | Gzip | Brotli | Gzip delta vs classic |');
     console.log('| --- | ---: | ---: | ---: | ---: |');
     for (const scenario of SCENARIOS) {
