@@ -1622,7 +1622,7 @@ export class Map extends Evented<MapEventType> {
 
         // check if we've reached GL limits, in that case further clamps pixelRatio
         if (this.painter?.overLimit()) {
-            const gl = this.painter.context.gl;
+            const gl = this.painter.getWebGLContext().gl;
             // store updated _maxCanvasSize value
             this._maxCanvasSize = [gl.drawingBufferWidth, gl.drawingBufferHeight];
             const clampedPixelRatio = this._getClampedPixelRatio(width, height);
@@ -2931,6 +2931,11 @@ export class Map extends Evented<MapEventType> {
      */
     setTerrain(options: TerrainSpecification | null, styleOptions: StyleSetterOptions = {}): this {
         this.style._checkLoaded();
+
+        if (options && !this.painter.rendererBackend.supportsTerrain()) {
+            warnOnce('Terrain is not supported by the active experimental renderer.');
+            return this;
+        }
 
         if (options && validateAndEmit(this, validateStyle.terrain, {value: options}, styleOptions)) {
             return this;
@@ -4313,7 +4318,7 @@ export class Map extends Evented<MapEventType> {
         const isGlobeRendering = this.style.projection?.transitionState > 0;
 
         // A custom layer may have used the context asynchronously. Mark the state as dirty.
-        this.painter.context.setDirty();
+        this.painter.context?.setDirty();
         this.painter.setBaseState();
 
         this._renderTaskQueue.run(paintStartTimeStamp);
@@ -4479,7 +4484,7 @@ export class Map extends Evented<MapEventType> {
         ImageRequest.removeThrottleControl(this._imageQueueHandle);
 
         this._resizeObserver?.disconnect();
-        const extension = this.painter?.context.gl.getExtension('WEBGL_lose_context');
+        const extension = this.painter?.context?.gl.getExtension('WEBGL_lose_context');
         if (extension?.loseContext) extension.loseContext();
         this._canvas.removeEventListener('webglcontextrestored', this._contextRestored, false);
         this._canvas.removeEventListener('webglcontextlost', this._contextLost, false);

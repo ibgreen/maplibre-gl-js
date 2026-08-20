@@ -28,6 +28,7 @@
     ]
   },
   "include": [
+    "demo/**/*",
     "rolldown.config.*",
     "src/**/*",
     "test/bench/**/*",

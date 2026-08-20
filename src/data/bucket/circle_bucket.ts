@@ -20,7 +20,7 @@ import type {
 } from '../bucket.ts';
 import type {CircleStyleLayer} from '../../style/style_layer/circle_style_layer.ts';
 import type {HeatmapStyleLayer} from '../../style/style_layer/heatmap_style_layer.ts';
-import type {Context} from '../../webgl/context.ts';
+import type {RenderUploadContext} from '../../render/upload_context.ts';
 import type {IndexBuffer} from '../../webgl/index_buffer.ts';
 import type {VertexBuffer} from '../../webgl/vertex_buffer.ts';
 import type Point from '@mapbox/point-geometry';
@@ -156,7 +156,7 @@ export class CircleBucket<Layer extends CircleStyleLayer | HeatmapStyleLayer> im
         return !this.uploaded || this.programConfigurations.needsUpload;
     }
 
-    upload(context: Context): void {
+    upload(context: RenderUploadContext): void {
         if (!this.uploaded) {
             this.layoutVertexBuffer = context.createVertexBuffer(this.layoutVertexArray, layoutAttributes);
             this.indexBuffer = context.createIndexBuffer(this.indexArray);

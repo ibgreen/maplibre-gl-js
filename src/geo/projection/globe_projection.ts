@@ -8,7 +8,7 @@ import {VerticalPerspectiveProjection} from './vertical_perspective_projection.t
 import {type Projection, type TileMeshUsage} from './projection.ts';
 import {type PreparedShader} from '../../shaders/shaders.ts';
 import {type SubdivisionGranularitySetting} from '../../render/subdivision_granularity_settings.ts';
-import {type Context} from '../../webgl/context.ts';
+import {type RenderUploadContext} from '../../render/upload_context.ts';
 import {type CanonicalTileID} from '../../tile/tile_id.ts';
 import {type Mesh} from '../../render/mesh.ts';
 
@@ -97,7 +97,7 @@ export class GlobeProjection extends Evented implements Projection {
         this._verticalPerspectiveProjection.destroy();
     }
 
-    public getMeshFromTileID(context: Context, _tileID: CanonicalTileID, _hasBorder: boolean, _allowPoles: boolean, _usage: TileMeshUsage): Mesh {
+    public getMeshFromTileID(context: RenderUploadContext, _tileID: CanonicalTileID, _hasBorder: boolean, _allowPoles: boolean, _usage: TileMeshUsage): Mesh {
         return this.currentProjection.getMeshFromTileID(context, _tileID, _hasBorder, _allowPoles, _usage);
     }
 

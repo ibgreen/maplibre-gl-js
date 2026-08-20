@@ -1780,6 +1780,7 @@ export class Style extends Evented<MapEventType> {
             tileManager.setEventedParent(null);
             tileManager.onRemove(this.map);
         }
+        this.projection?.destroy();
         this.imageManager.setEventedParent(null);
         this.setEventedParent(null);
         if (mapRemoved) {

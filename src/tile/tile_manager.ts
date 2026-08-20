@@ -20,6 +20,7 @@ import {MapSourceDataEvent, type SourceEventType} from '../ui/events.ts';
 
 import type Point from '@mapbox/point-geometry';
 import type {Context} from '../webgl/context.ts';
+import type {RenderUploadContext} from '../render/upload_context.ts';
 import type {Source} from '../source/source.ts';
 import type {Map} from '../ui/map.ts';
 import type {Style} from '../style/style.ts';
@@ -226,6 +227,20 @@ export class TileManager extends Evented<SourceEventType> {
         for (const tile of this._inViewTiles.getAllTiles()) {
             tile.upload(context);
             tile.prepare(this.map.style.imageManager);
+        }
+    }
+
+    /**
+     * Prepares tile state and uploads resources used by the luma renderer.
+     *
+     * @internal
+     */
+    prepareLuma(context: RenderUploadContext): void {
+        // Image, video, and canvas source preparation still creates legacy WebGL textures.
+        // Those source types remain unsupported until they have backend-neutral uploads.
+        this._state.coalesceChanges(this._inViewTiles, this.map ? this.map.painter : null);
+        for (const tile of this._inViewTiles.getAllTiles()) {
+            tile.uploadLuma(context);
         }
     }
 

@@ -39,12 +39,14 @@ export class PatternAtlas {
     private _image: RGBAImage;
     private _texture: Texture;
     private _dirty: boolean;
+    private _revision: number;
 
     constructor(imageManager: ImageManager) {
         this._imageManager = imageManager;
         this._entries = {};
         this._image = new RGBAImage({width: 1, height: 1});
         this._dirty = true;
+        this._revision = 0;
     }
 
     destroy(): void {
@@ -56,6 +58,17 @@ export class PatternAtlas {
         this._entries = {};
         this._image = new RGBAImage({width: 1, height: 1});
         this._dirty = true;
+        this._revision++;
+    }
+
+    /** Returns the CPU atlas image used by renderer-specific texture uploads. */
+    getImage(): RGBAImage {
+        return this._image;
+    }
+
+    /** Returns a value that changes whenever the CPU atlas image changes. */
+    getRevision(): number {
+        return this._revision;
     }
 
     getPixelSize(): {width: number; height: number} {
@@ -140,5 +153,6 @@ export class PatternAtlas {
         }
 
         this._dirty = true;
+        this._revision++;
     }
 }

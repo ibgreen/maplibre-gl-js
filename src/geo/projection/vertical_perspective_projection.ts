@@ -1,4 +1,4 @@
-import type {Context} from '../../webgl/context.ts';
+import type {RenderUploadContext} from '../../render/upload_context.ts';
 import type {CanonicalTileID} from '../../tile/tile_id.ts';
 import {type Mesh} from '../../render/mesh.ts';
 import {SubdivisionGranularityExpression, SubdivisionGranularitySetting} from '../../render/subdivision_granularity_settings.ts';
@@ -65,14 +65,15 @@ export class VerticalPerspectiveProjection implements Projection {
     }
 
     public destroy(): void {
-        // Do nothing.
+        for (const key in this._tileMeshCache) this._tileMeshCache[key].destroy();
+        this._tileMeshCache = {};
     }
 
     private _getMeshKey(options: CreateTileMeshOptions): string {
         return `${options.granularity.toString(36)}_${options.generateBorders ? 'b' : ''}${options.extendToNorthPole ? 'n' : ''}${options.extendToSouthPole ? 's' : ''}`;
     }
 
-    public getMeshFromTileID(context: Context, canonical: CanonicalTileID, hasBorder: boolean, allowPoles: boolean, usage: TileMeshUsage): Mesh {
+    public getMeshFromTileID(context: RenderUploadContext, canonical: CanonicalTileID, hasBorder: boolean, allowPoles: boolean, usage: TileMeshUsage): Mesh {
         // Stencil granularity must match fill granularity
         const granularityConfig = usage === 'stencil' ? granularitySettingsGlobe.stencil : granularitySettingsGlobe.tile;
         const granularity = granularityConfig.getGranularityForZoomLevel(canonical.z);
@@ -86,7 +87,7 @@ export class VerticalPerspectiveProjection implements Projection {
         });
     }
 
-    private _getMesh(context: Context, options: CreateTileMeshOptions): Mesh {
+    private _getMesh(context: RenderUploadContext, options: CreateTileMeshOptions): Mesh {
         const key = this._getMeshKey(options);
 
         if (key in this._tileMeshCache) {

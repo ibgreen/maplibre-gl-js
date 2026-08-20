@@ -12,31 +12,12 @@ import {drawDebug, drawDebugPadding, selectDebugSource} from './draw_debug.ts';
 import {drawCustom} from './draw_custom.ts';
 import {drawDepth, drawCoords} from './draw_terrain.ts';
 import {drawSky, drawAtmosphere} from './draw_sky.ts';
+import type {DrawFunctions} from '../../render/draw_functions.ts';
 
 export {drawSymbols, drawCircles, drawHeatmap, drawLine, drawFill, drawFillExtrusion,
     drawHillshade, drawColorRelief, drawRaster, drawBackground,
     drawDebug, drawDebugPadding, selectDebugSource, drawCustom,
     drawDepth, drawCoords, drawSky, drawAtmosphere};
-
-export type DrawFunctions = {
-    symbol: typeof drawSymbols;
-    circle: typeof drawCircles;
-    heatmap: typeof drawHeatmap;
-    line: typeof drawLine;
-    fill: typeof drawFill;
-    fillExtrusion: typeof drawFillExtrusion;
-    hillshade: typeof drawHillshade;
-    colorRelief: typeof drawColorRelief;
-    raster: typeof drawRaster;
-    background: typeof drawBackground;
-    sky: typeof drawSky;
-    atmosphere: typeof drawAtmosphere;
-    custom: typeof drawCustom;
-    debug: typeof drawDebug;
-    debugPadding: typeof drawDebugPadding;
-    terrainDepth: typeof drawDepth;
-    terrainCoords: typeof drawCoords;
-};
 
 export const webglDrawFunctions: DrawFunctions = {
     symbol: drawSymbols,

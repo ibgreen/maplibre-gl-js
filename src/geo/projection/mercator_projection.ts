@@ -2,7 +2,7 @@ import type {Projection, TileMeshUsage} from './projection.ts';
 import type {CanonicalTileID} from '../../tile/tile_id.ts';
 import {EXTENT} from '../../data/extent.ts';
 import {type PreparedShader, shaders} from '../../shaders/shaders.ts';
-import type {Context} from '../../webgl/context.ts';
+import type {RenderUploadContext} from '../../render/upload_context.ts';
 import {Mesh} from '../../render/mesh.ts';
 import {PosArray, TriangleIndexArray} from '../../data/array_types.g.ts';
 import {SegmentVector} from '../../data/segment.ts';
@@ -53,10 +53,11 @@ export class MercatorProjection implements Projection {
     }
 
     public destroy(): void {
-        // Do nothing.
+        this._cachedMesh?.destroy();
+        this._cachedMesh = null;
     }
 
-    public getMeshFromTileID(context: Context, _tileID: CanonicalTileID, _hasBorder: boolean, _allowPoles: boolean, _usage: TileMeshUsage): Mesh {
+    public getMeshFromTileID(context: RenderUploadContext, _tileID: CanonicalTileID, _hasBorder: boolean, _allowPoles: boolean, _usage: TileMeshUsage): Mesh {
         if (this._cachedMesh) {
             return this._cachedMesh;
         }

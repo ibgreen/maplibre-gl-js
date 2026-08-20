@@ -55,10 +55,11 @@ describe('main sourcemap', () => {
         const mainSourcemapJSON = await getSourceMapForFile(pathToFileURL(packageJson.module));
         const workerSourcemapJSON = await getSourceMapForFile(pathToFileURL(packageJson.module.replace(/maplibre-gl\.mjs$/, 'maplibre-gl-worker.mjs')));
         const sharedSourcemapJSON = await getSourceMapForFile(pathToFileURL(packageJson.module.replace(/maplibre-gl\.mjs$/, 'maplibre-gl-shared.mjs')));
+        const lumaSourcemapJSON = await getSourceMapForFile(pathToFileURL(packageJson.module.replace(/maplibre-gl\.mjs$/, 'maplibre-gl-luma.mjs')));
         const sourceMapEntryRootDir = path.relative('.', dirname(packageJson.module));
 
-        // Worker and shared code live in their own chunks, so union sources from all sourcemaps.
-        const sourcemapEntriesNormalized = [...mainSourcemapJSON.sources, ...workerSourcemapJSON.sources, ...sharedSourcemapJSON.sources]
+        // Worker, shared, and optional luma code live in separate bundles, so union their sources.
+        const sourcemapEntriesNormalized = [...mainSourcemapJSON.sources, ...workerSourcemapJSON.sources, ...sharedSourcemapJSON.sources, ...lumaSourcemapJSON.sources]
             .map(f => path.join(sourceMapEntryRootDir, f));
 
         // *.mjs.map files should have these files
@@ -69,6 +70,12 @@ describe('main sourcemap', () => {
             if (f.startsWith(path.join('src', 'style-spec')))
                 return false;
             if (f === path.join('src', 'util', 'test', 'util.ts'))
+                return false;
+            if (f === path.join('src', 'render', 'draw_functions.ts'))
+                return false;
+            if (f === path.join('src', 'render', 'renderer_backend.ts'))
+                return false;
+            if (f === path.join('src', 'render', 'upload_context.ts'))
                 return false;
             return !f.startsWith(`build${path.sep}`);
         }).sort();
