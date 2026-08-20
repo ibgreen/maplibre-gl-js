@@ -4152,11 +4152,12 @@ export class Map extends Evented<MapEventType> {
                 }
 
                 this.painter = initialization.painter;
-                initialization.lost?.then((error) => {
+                const reportRendererLoss = (error: unknown) => {
                     if (!this._removed && !abortController.signal.aborted) {
-                        this.fire(new ErrorEvent(error));
+                        this.fire(new ErrorEvent(ensureError(error)));
                     }
-                });
+                };
+                initialization.lost?.then(reportRendererLoss, reportRendererLoss);
                 this._resizeInternal();
                 const pendingStyle = this._pendingStyle;
                 this._pendingStyle = null;

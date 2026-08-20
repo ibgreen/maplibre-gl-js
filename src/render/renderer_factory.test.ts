@@ -88,18 +88,18 @@ describe('renderer factory lifecycle', () => {
         expect(map.painter).toBeUndefined();
     });
 
-    test('forwards device loss as a map error', async () => {
+    test.each(['resolve', 'reject'] as const)('forwards device loss as a map error when the loss promise %ss', async (settlement) => {
         const deferred = createDeferredRenderer();
         const map = new Map({container: document.createElement('div'), style: null, renderer: deferred.renderer});
         await Promise.resolve();
-        let resolveLoss: (error: Error) => void;
-        const lost = new Promise<Error>((resolve) => {
-            resolveLoss = resolve;
+        let settleLoss: (error: Error) => void;
+        const lost = new Promise<Error>((resolve, reject) => {
+            settleLoss = settlement === 'resolve' ? resolve : reject;
         });
         const errorPromise = map.once('error');
         deferred.resolveInitialization({painter: createTestPainter(deferred.getFactoryOptions()), lost});
         await map._rendererInitializationPromise;
-        resolveLoss(new Error('device lost'));
+        settleLoss(new Error('device lost'));
 
         const event = await errorPromise;
         expect(event.error.message).toBe('device lost');
