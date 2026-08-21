@@ -1,6 +1,6 @@
 import '../../src/css/maplibre-gl.css';
 import * as maplibregl from '../../src/index.ts';
-import {createLumaRenderer} from '../../src/luma-core/index.ts';
+import {createLumaRenderer, type LumaRendererErrorContext} from '../../src/luma-core/index.ts';
 
 import './style.css';
 
@@ -94,12 +94,30 @@ function formatDiagnosticValue(value: unknown): string {
     }
 }
 
-/** Returns a compact description of the luma object that reported an error. */
+/** Returns a readable description of a luma or browser error context. */
 function formatDiagnosticContext(context: unknown): string {
     if (!context) return '';
+    if (isLumaErrorContext(context)) {
+        const attemptDetails = context.attempts?.map((attempt, index) =>
+            `${index + 1}. ${attempt.deviceType}: ${attempt.message}`
+        );
+        return [
+            `Phase: ${context.phase}`,
+            `Device path: ${context.deviceType}`,
+            context.attemptIndex !== undefined && `Attempt: ${context.attemptIndex + 1}`,
+            context.canRetry !== undefined && `Fallback available: ${context.canRetry ? 'yes' : 'no'}`,
+            attemptDetails?.length && `Failed attempts:\n${attemptDetails.join('\n')}`,
+            context.deviceContext && `Device context: ${String(context.deviceContext)}`
+        ].filter(Boolean).join('\n');
+    }
     const description = String(context);
     if (description !== '[object Object]') return description;
     return (context as {constructor?: {name?: string}}).constructor?.name || description;
+}
+
+/** Narrows an unknown diagnostic value to the luma renderer callback context. */
+function isLumaErrorContext(context: unknown): context is LumaRendererErrorContext {
+    return Boolean(context && typeof context === 'object' && 'phase' in context && 'deviceType' in context);
 }
 
 /** Adds an error to the visible diagnostics panel and opens it for mobile QA. */
@@ -128,6 +146,20 @@ function clearDiagnostics(): void {
     diagnosticsLogElement.textContent = '';
     diagnosticsSummaryElement.textContent = 'Diagnostics · no errors captured';
     diagnosticsElement.open = false;
+}
+
+/** Reports luma errors and shows fallback progress without hiding the error details. */
+function reportLumaError(error: Error, context: LumaRendererErrorContext): void {
+    reportDiagnostic('luma.gl device onError', error, context);
+    if (context.phase !== 'selection') return;
+
+    const deviceLabel = context.deviceType === 'webgpu-compatibility' ?
+        'WebGPU compatibility' : context.deviceType === 'webgpu' ? 'WebGPU core' : 'WebGL2';
+    setStatus(
+        context.canRetry ? 'loading' : 'error',
+        context.canRetry ? `Trying fallback after ${deviceLabel}…` : `${deviceLabel} unavailable`,
+        error.message
+    );
 }
 
 /** Resets the interactive frame-time readout when the selected renderer changes. */
@@ -172,7 +204,7 @@ async function renderMap(): Promise<void> {
     const rendererOptions: Pick<MapOptions, 'renderer'> | Record<string, never> = renderer === 'maplibre' ? {} : {
         renderer: createLumaRenderer({
             deviceType: renderer,
-            onError: (error, context) => reportDiagnostic('luma.gl device onError', error, context)
+            onError: reportLumaError
         })
     };
     const nextMap = new maplibregl.Map({

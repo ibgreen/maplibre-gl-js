@@ -73,9 +73,9 @@ const map = new Map({
 });
 ```
 
-`deviceType` accepts `auto`, `webgl2`, or `webgpu`. Automatic selection tries WebGPU first and falls back only if initialization fails. Explicit selections never silently change APIs. Renderer initialization may be asynchronous; the existing `load` and `error` events report readiness and failure.
+`deviceType` accepts `auto`, `webgl2`, or `webgpu`. Automatic selection tries luma's standard WebGPU adapter, then a WebGPU compatibility adapter, and finally WebGL2. Explicit `webgpu` follows the first two WebGPU paths only, so it never silently changes APIs. Renderer initialization may be asynchronous; the existing `load` and `error` events report readiness and failure.
 
-The factory also accepts an optional `onError(error, context)` callback. It is passed to the luma `Device` and reports asynchronous validation and command-submission failures that may not reject renderer initialization. Return a truthy value only when the application has fully handled the error and wants to suppress luma's default console report. The renderer lab displays this callback together with MapLibre errors, `window.onerror`, and unhandled promise rejections in its on-screen diagnostics panel, which is useful when testing mobile browsers without remote developer tools.
+The factory also accepts an optional `onError(error, context)` callback. It reports each selection attempt with the attempted API and prior browser errors, as well as asynchronous validation and command-submission failures from the luma `Device`. Return a truthy value only when the application has fully handled a runtime error and wants to suppress luma's default console report. The renderer lab displays this callback together with MapLibre errors, `window.onerror`, and unhandled promise rejections in its on-screen diagnostics panel, which is useful when testing mobile browsers without remote developer tools.
 
 The [renderer lab](https://ibgreen.github.io/maplibre-gl-js/) compares classic WebGL, luma WebGL2, and luma WebGPU with CARTO vector and raster basemaps. To run it locally after installing dependencies:
 
@@ -150,7 +150,7 @@ Renderer-neutral files in `src/render` are intended to be adaptable inputs to mi
 
 | MapLibre graphics requirement | luma core surface | Prototype evidence | Remaining evaluation gap |
 | --- | --- | --- | --- |
-| WebGL2 and WebGPU device initialization | `luma.createDevice`, explicit WebGL and WebGPU adapters, `Device.lost` | Explicit and automatic device selection, initialization errors, device loss, and removal during initialization | Confirm initialization policy and error types against the Phase 4.1 contract |
+| WebGL2 and WebGPU device initialization | `luma.createDevice`, explicit WebGL and WebGPU adapters, `Device.lost` | Core-WebGPU, compatibility-WebGPU, and automatic WebGL2 fallback selection; initialization errors, device loss, and removal during initialization | Confirm initialization policy and error types against the Phase 4.1 contract |
 | Canvas and swap-chain sizing | `CanvasContext.setDrawingBufferSize` and current framebuffer access | Resize is handled by the luma backend | Exercise resize, pixel ratio, antialiasing, and context restoration across browsers |
 | Frame and render-pass lifecycle | `Device.beginRenderPass`, `RenderPass.end`, `Device.submit` | One on-screen color/depth pass and portable tile-overlap clipping are implemented | General stencil state, offscreen passes, multisampling, render-to-texture, and pass dependency ordering |
 | Backend-neutral draw description | Core render pipelines, vertex arrays, bindings, and render-pass parameters | Layer draw functions construct cached pipelines and bindings for both devices | Adapt to the Phase 2 Drawable contract and determine which translation belongs in MapLibre versus luma |
@@ -218,6 +218,7 @@ These are intentionally local and should be deleted when the corresponding luma 
 - luma 9.3.6 `WebGPUVertexArray.destroy()` does not update the base resource statistic. The local vertex-array wrapper invokes base teardown so leak tests measure real lifetime correctly.
 - Indexed draw options differ between the luma WebGL2 and WebGPU adapters. `drawIndexed` contains the single translation point for segment offsets.
 - GLSL ES 3.00 and WGSL remain separate shader sources. Typed block definitions keep their layouts and binding slots synchronized but do not solve long-term shader-source maintenance.
+- luma 9.3.6's WebGPU adapter does not accept a `featureLevel` option. The compatibility attempt requests the browser's `compatibility` adapter and wraps the resulting WebGPU device through luma's `WebGPUDevice`. This is intentionally isolated to device creation and should move into luma when it exposes the option directly.
 
 ## Boundaries to preserve
 
@@ -227,7 +228,7 @@ These are intentionally local and should be deleted when the corresponding luma 
 - Keep CPU bucket formats independent of the selected GPU backend.
 - Share layout descriptions and lifecycle contracts, not accidental behavior from the legacy WebGL implementation.
 - Treat the roadmap Drawable contract as authoritative when it becomes available.
-- Preserve explicit device selection: automatic mode may fall back, while explicit WebGL2 and WebGPU modes must fail rather than silently switch APIs.
+- Preserve explicit device selection: automatic mode may reach WebGL2; explicit WebGPU may retry a compatibility WebGPU adapter but must never switch to WebGL2.
 
 ## Upstream candidate boundaries
 
