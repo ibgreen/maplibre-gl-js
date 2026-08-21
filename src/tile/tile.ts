@@ -4,6 +4,9 @@ import {GEOJSON_TILE_LAYER_NAME, type FeatureIndex, type QueryResults} from '../
 import {GeoJSONFeature} from '../util/vectortile_to_geojson.ts';
 import {featureFilter} from '@maplibre/maplibre-gl-style-spec';
 import {SymbolBucket} from '../data/bucket/symbol_bucket.ts';
+import {CircleBucket} from '../data/bucket/circle_bucket.ts';
+import {FillBucket} from '../data/bucket/fill_bucket.ts';
+import {LineBucket} from '../data/bucket/line_bucket.ts';
 import {CollisionBoxArray} from '../data/array_types.g.ts';
 import {Texture} from '../webgl/texture.ts';
 import {now} from '../util/time_control.ts';
@@ -21,6 +24,7 @@ import type {AlphaImage} from '../util/image.ts';
 import type {ImageAtlas} from '../render/image_atlas.ts';
 import type {ImageManager} from '../render/image_manager.ts';
 import type {Context} from '../webgl/context.ts';
+import type {RenderUploadContext} from '../render/upload_context.ts';
 import type {OverscaledTileID} from './tile_id.ts';
 import type {Framebuffer} from '../webgl/framebuffer.ts';
 import type {IReadonlyTransform} from '../geo/transform_interface.ts';
@@ -106,6 +110,8 @@ export class Tile {
     needsTerrainPrepare: boolean;
     abortController: AbortController;
     texture: any;
+    /** Decoded raster pixels retained for a non-WebGL backend upload. */
+    rasterImage: HTMLImageElement | ImageBitmap | null;
     fbo: Framebuffer;
     demTexture: Texture;
     refreshedUponExpiration: boolean;
@@ -131,7 +137,10 @@ export class Tile {
     rttObjects: Array<RTTObject | undefined>;
     rttFingerprint: {[sourceId:string]: string};
 
+    /** Latest feature-state revision applied to this tile's bucket arrays. */
     featureStateRevision: number;
+    /** Non-WebGL GPU resources whose lifetime follows this tile. */
+    backendResources: Set<{destroy(): void}>;
 
     /**
      * @param tileID - the tile ID
@@ -150,6 +159,8 @@ export class Tile {
         this.dependencies = {};
         this.rttObjects = [];
         this.rttFingerprint = {};
+        this.backendResources = new Set();
+        this.rasterImage = null;
 
         // Counts the number of times a response was already expired when
         // received. We're using this to add a delay when making a new request
@@ -347,6 +358,8 @@ export class Tile {
             this.glyphAtlasTexture.destroy();
         }
 
+        this.releaseBackendResources();
+
         this.imageAtlas = null;
         this.dashPositions = null;
         this.latestFeatureIndex = null;
@@ -355,6 +368,18 @@ export class Tile {
 
     getBucket(layer: StyleLayer): Bucket {
         return this.buckets[layer.id];
+    }
+
+    /** Registers a renderer-owned resource whose lifetime is tied to this tile. */
+    registerBackendResource<T extends {destroy(): void}>(resource: T): T {
+        this.backendResources.add(resource);
+        return resource;
+    }
+
+    /** Releases resources registered by a non-WebGL renderer backend. */
+    releaseBackendResources(): void {
+        for (const resource of this.backendResources) resource.destroy();
+        this.backendResources.clear();
     }
 
     upload(context: Context): void {
@@ -374,6 +399,20 @@ export class Tile {
         if (this.glyphAtlasImage) {
             this.glyphAtlasTexture = new Texture(context, this.glyphAtlasImage, gl.ALPHA);
             this.glyphAtlasImage = null;
+        }
+    }
+
+    /**
+     * Uploads GPU data needed by the currently supported luma layer implementations.
+     *
+     * @internal
+     */
+    uploadLuma(context: RenderUploadContext): void {
+        for (const id in this.buckets) {
+            const bucket = this.buckets[id];
+            if ((bucket instanceof CircleBucket || bucket instanceof FillBucket || bucket instanceof LineBucket || bucket instanceof SymbolBucket) && bucket.uploadPending()) {
+                bucket.upload(context);
+            }
         }
     }
 

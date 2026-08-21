@@ -45,7 +45,8 @@ export default [
                         'eslint.config.js',
                         'postcss.config.js',
                     ],
-                    maximumDefaultProjectFileMatchCount_THIS_WILL_SLOW_DOWN_LINTING: 20,
+                    // The optional luma entry adds one build test and one bundle-size script.
+                    maximumDefaultProjectFileMatchCount_THIS_WILL_SLOW_DOWN_LINTING: 22,
                 },
             },
         },

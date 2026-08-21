@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="stylesheet" href="/dist/maplibre-gl.css">
+    <style>
+        html, body { margin: 0; padding: 0; background: transparent; }
+        #map { width: 64px; height: 64px; }
+    </style>
+</head>
+<body>
+<div id="map"></div>
+<script type="module">
+    import * as maplibregl from '/src/index.ts';
+    import {createLumaRenderer} from '/src/luma-core/index.ts';
+
+    maplibregl.setWorkerUrl('/dist/maplibre-gl-worker-dev.mjs');
+
+    let originalCanvasGetContext = null;
+    let webGLContextRequests = [];
+    window.beginWebGLContextTracking = () => {
+        if (originalCanvasGetContext) throw new Error('Canvas context tracking is already active');
+        originalCanvasGetContext = HTMLCanvasElement.prototype.getContext;
+        webGLContextRequests = [];
+        HTMLCanvasElement.prototype.getContext = function (contextType, ...attributes) {
+            if (contextType === 'webgl' || contextType === 'webgl2' || contextType === 'experimental-webgl') {
+                webGLContextRequests.push(contextType);
+            }
+            return originalCanvasGetContext.call(this, contextType, ...attributes);
+        };
+    };
+    window.endWebGLContextTracking = () => {
+        const requests = webGLContextRequests.slice();
+        if (originalCanvasGetContext) HTMLCanvasElement.prototype.getContext = originalCanvasGetContext;
+        originalCanvasGetContext = null;
+        webGLContextRequests = [];
+        return requests;
+    };
+
+    async function applyOperations(map, operations = []) {
+        for (const operation of operations) {
+            if (operation[0] === 'wait') {
+                if (operation.length === 1) {
+                    do {
+                        await map.once('render');
+                    } while (!map.loaded());
+                } else {
+                    await new Promise((resolve) => setTimeout(resolve, operation[1]));
+                    map.redraw();
+                }
+            } else if (typeof map[operation[0]] === 'function') {
+                map[operation[0]](...operation.slice(1));
+            }
+        }
+    }
+
+    window.renderLumaStyle = async (style, deviceType) => {
+        const errors = [];
+        window.lumaTestErrors = errors;
+        const testOptions = style.metadata?.test || {};
+        const mapElement = document.querySelector('#map');
+        mapElement.style.width = `${testOptions.width || 64}px`;
+        mapElement.style.height = `${testOptions.height || 64}px`;
+        const rendererOptions = deviceType === 'maplibre' ? {} : {renderer: createLumaRenderer({deviceType})};
+        const map = new maplibregl.Map({
+            container: 'map',
+            style,
+            ...rendererOptions,
+            interactive: false,
+            attributionControl: false,
+            pixelRatio: 1,
+            fadeDuration: 0,
+            canvasContextAttributes: {preserveDrawingBuffer: true}
+        });
+        window.lumaTestMap = map;
+        map.on('error', (event) => errors.push(event.error?.stack || event.error?.message || String(event.error)));
+        await Promise.race([
+            map.once('load'),
+            new Promise((_, reject) => setTimeout(() => reject(new Error(`Timed out initializing ${deviceType}: ${errors.join('; ')}`)), 15000))
+        ]);
+        await applyOperations(map, testOptions.operations);
+        map.repaint = false;
+        map.redraw();
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return {
+            errors,
+            actualDeviceType: deviceType === 'maplibre' ? map.painter.rendererBackend.type : map.painter.rendererBackend.device.type
+        };
+    };
+
+    function getActiveResourceCounts(map) {
+        const stats = map.painter.rendererBackend.device.statsManager.getStats('GPU Resource Counts');
+        const names = ['Buffers Active', 'Textures Active', 'Samplers Active', 'Shaders Active', 'RenderPipelines Active', 'VertexArrays Active'];
+        return Object.fromEntries(names.map((name) => [name, stats.get(name).count]));
+    }
+
+    window.reloadLumaStyle = async (style, reloadCount) => {
+        const map = window.lumaTestMap;
+        const counts = [getActiveResourceCounts(map)];
+        const mapElement = document.querySelector('#map');
+        for (let index = 0; index < reloadCount; index++) {
+            const styleLoad = map.once('style.load');
+            map.setStyle(structuredClone(style), {diff: false});
+            await styleLoad;
+            mapElement.style.width = `${index % 2 ? 64 : 63}px`;
+            map.resize();
+            while (!map.loaded()) await map.once('render');
+            map.redraw();
+            await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            counts.push(getActiveResourceCounts(map));
+        }
+        return {counts, errors: window.lumaTestErrors};
+    };
+
+    window.removeLumaMap = () => {
+        window.lumaTestMap?.remove();
+        window.lumaTestMap = null;
+        window.lumaTestErrors = [];
+    };
+
+    window.lumaTestReady = true;
+</script>
+</body>
+</html>

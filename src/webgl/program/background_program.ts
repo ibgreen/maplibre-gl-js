@@ -1,19 +1,11 @@
-import {bgPatternUniformValues} from './pattern.ts';
 import {
     Uniform1i,
     Uniform1f,
     Uniform2f,
     UniformColor
 } from '../uniform_binding.ts';
-import {extend} from '../../util/util.ts';
-
-import type {Painter} from '../../render/painter.ts';
-import type {UniformValues, UniformLocations} from '../uniform_binding.ts';
+import type {UniformLocations} from '../uniform_binding.ts';
 import type {Context} from '../../webgl/context.ts';
-import type {Color, ResolvedImage} from '@maplibre/maplibre-gl-style-spec';
-import type {CrossFaded} from '../../style/properties.ts';
-import type {CrossfadeParameters} from '../../style/evaluation_parameters.ts';
-import type {OverscaledTileID} from '../../tile/tile_id.ts';
 
 export type BackgroundUniformsType = {
     'u_opacity': Uniform1f;
@@ -62,30 +54,7 @@ const backgroundPatternUniforms = (context: Context, locations: UniformLocations
     'u_tile_units_to_pixels': new Uniform1f(context, locations.u_tile_units_to_pixels)
 });
 
-const backgroundUniformValues = (opacity: number, color: Color): UniformValues<BackgroundUniformsType> => ({
-    'u_opacity': opacity,
-    'u_color': color
-});
-
-const backgroundPatternUniformValues = (
-    opacity: number,
-    painter: Painter,
-    image: CrossFaded<ResolvedImage>,
-    tile: {
-        tileID: OverscaledTileID;
-        tileSize: number;
-    },
-    crossfade: CrossfadeParameters
-): UniformValues<BackgroundPatternUniformsType> => extend(
-    bgPatternUniformValues(image, crossfade, painter, tile),
-    {
-        'u_opacity': opacity
-    }
-);
-
 export {
     backgroundUniforms,
-    backgroundPatternUniforms,
-    backgroundUniformValues,
-    backgroundPatternUniformValues
+    backgroundPatternUniforms
 };

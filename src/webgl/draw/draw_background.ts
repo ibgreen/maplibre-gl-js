@@ -4,7 +4,7 @@ import {CullFaceMode} from '../cull_face_mode.ts';
 import {
     backgroundUniformValues,
     backgroundPatternUniformValues
-} from '../program/background_program.ts';
+} from '../../render/background_uniforms.ts';
 
 import type {Painter, RenderOptions} from '../../render/painter.ts';
 import type {TileManager} from '../../tile/tile_manager.ts';

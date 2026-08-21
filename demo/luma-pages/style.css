@@ -1,0 +1,209 @@
+/* stylelint-disable selector-class-pattern -- Standalone demo classes are not part of MapLibre's public CSS. */
+
+:root {
+    color: #18212f;
+    font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-synthesis: none;
+}
+
+* {
+    box-sizing: border-box;
+}
+
+html,
+body,
+main,
+#map {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+}
+
+body {
+    overflow: hidden;
+    background: #e9eef3;
+}
+
+.control-panel {
+    position: absolute;
+    z-index: 2;
+    top: 18px;
+    left: 18px;
+    width: min(520px, calc(100vw - 36px));
+    padding: 18px;
+    border: 1px solid rgb(15 23 42 / 0.1);
+    border-radius: 14px;
+    background: rgb(255 255 255 / 0.94);
+    box-shadow: 0 16px 42px rgb(15 23 42 / 0.18);
+    backdrop-filter: blur(16px);
+}
+
+.control-panel header {
+    margin-bottom: 14px;
+}
+
+.eyebrow {
+    color: #66758a;
+    font-size: 11px;
+    font-weight: 750;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+}
+
+h1 {
+    margin: 3px 0 0;
+    font-size: 20px;
+    letter-spacing: -0.025em;
+}
+
+.selectors {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+}
+
+label {
+    display: grid;
+    gap: 5px;
+    color: #425168;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+select {
+    width: 100%;
+    padding: 9px 32px 9px 10px;
+    border: 1px solid #aab5c4;
+    border-radius: 7px;
+    background: #fff;
+    color: #142033;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 550;
+}
+
+select:focus-visible {
+    outline: 3px solid rgb(37 99 235 / 0.22);
+    outline-offset: 1px;
+    border-color: #2563eb;
+}
+
+.status-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 7px;
+    margin-top: 13px;
+    color: #4b5b70;
+    font-size: 12px;
+    font-weight: 650;
+}
+
+#status-indicator {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #94a3b8;
+}
+
+#status-indicator[data-state="loading"] {
+    background: #d97706;
+}
+
+#status-indicator[data-state="ready"] {
+    background: #059669;
+}
+
+#status-indicator[data-state="error"] {
+    background: #dc2626;
+}
+
+#status[data-state="error"] {
+    color: #b91c1c;
+}
+
+#performance {
+    margin-left: auto;
+    color: #64748b;
+    font-variant-numeric: tabular-nums;
+    font-weight: 550;
+}
+
+.diagnostics {
+    margin-top: 10px;
+    border: 1px solid #d3dae4;
+    border-radius: 7px;
+    background: #f8fafc;
+    color: #475569;
+    font-size: 11px;
+}
+
+.diagnostics[open] {
+    border-color: #f1a7a7;
+    background: #fff7f7;
+}
+
+.diagnostics summary {
+    padding: 7px 9px;
+    cursor: pointer;
+    font-weight: 650;
+}
+
+.diagnostics[open] summary {
+    color: #b91c1c;
+}
+
+.diagnostics-body {
+    padding: 0 9px 9px;
+}
+
+.diagnostics button {
+    display: block;
+    margin: 0 0 6px auto;
+    padding: 3px 7px;
+    border: 1px solid #aab5c4;
+    border-radius: 5px;
+    background: #fff;
+    color: #475569;
+    font: inherit;
+    cursor: pointer;
+}
+
+.diagnostics pre {
+    max-height: min(240px, 35vh);
+    margin: 0;
+    overflow: auto;
+    color: #7f1d1d;
+    font: 10px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+}
+
+.note {
+    margin: 10px 0 0;
+    color: #718096;
+    font-size: 11px;
+    line-height: 1.45;
+}
+
+@media (width <= 580px) {
+    .control-panel {
+        top: 10px;
+        left: 10px;
+        width: calc(100vw - 20px);
+        padding: 14px;
+    }
+
+    .selectors {
+        grid-template-columns: 1fr;
+        gap: 9px;
+    }
+
+    h1 {
+        font-size: 20px;
+    }
+
+    .note {
+        display: none;
+    }
+}

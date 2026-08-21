@@ -1,0 +1,22 @@
+{
+    "classic": {
+        "raw": 940016,
+        "gzip": 240907,
+        "brotli": 199131
+    },
+    "luma-webgl": {
+        "raw": 1221443,
+        "gzip": 317319,
+        "brotli": 265694
+    },
+    "luma-webgpu": {
+        "raw": 1375957,
+        "gzip": 339183,
+        "brotli": 283632
+    },
+    "luma-both": {
+        "raw": 1501631,
+        "gzip": 374325,
+        "brotli": 313709
+    }
+}

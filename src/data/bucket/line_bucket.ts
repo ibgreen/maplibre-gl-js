@@ -26,7 +26,7 @@ import type {LineStyleLayer} from '../../style/style_layer/line_style_layer.ts';
 import type Point from '@mapbox/point-geometry';
 import type {Segment} from '../segment.ts';
 import type {RGBAImage} from '../../util/image.ts';
-import type {Context} from '../../webgl/context.ts';
+import type {RenderUploadContext} from '../../render/upload_context.ts';
 import type {Texture} from '../../webgl/texture.ts';
 import type {IndexBuffer} from '../../webgl/index_buffer.ts';
 import type {VertexBuffer} from '../../webgl/vertex_buffer.ts';
@@ -227,7 +227,7 @@ export class LineBucket implements Bucket {
         return !this.uploaded || this.programConfigurations.needsUpload;
     }
 
-    upload(context: Context): void {
+    upload(context: RenderUploadContext): void {
         if (!this.uploaded) {
             if (this.layoutVertexArray2.length !== 0) {
                 this.layoutVertexBuffer2 = context.createVertexBuffer(this.layoutVertexArray2, layoutAttributesExt);

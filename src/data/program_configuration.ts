@@ -14,6 +14,7 @@ import type {UniformLocations} from '../webgl/uniform_binding.ts';
 
 import type {CanonicalTileID} from '../tile/tile_id.ts';
 import type {Context} from '../webgl/context.ts';
+import type {RenderUploadContext} from '../render/upload_context.ts';
 import type {TypedStyleLayer} from '../style/style_layer/typed_style_layer.ts';
 import type {CrossfadeParameters} from '../style/evaluation_parameters.ts';
 import type {StructArray, StructArrayMember} from '../util/struct_array.ts';
@@ -35,6 +36,22 @@ export type BinderUniform = {
     name: string;
     property: string;
     binding: Uniform<any>;
+};
+
+/** Backend-neutral description of a data-driven paint attribute. */
+export type PaintAttribute = {
+    /** Style paint property represented by the attribute. */
+    property: string;
+    /** Shader-visible attribute name. */
+    name: string;
+    /** Whether the buffer stores one value or values at adjacent zoom levels. */
+    kind: 'source' | 'composite';
+    /** Encoding used by the existing paint array. */
+    valueType: 'number' | 'color';
+    /** Uploaded buffer containing the paint array. */
+    vertexBuffer: VertexBuffer;
+    /** Interpolation factor for composite expressions; zero for source expressions. */
+    interpolationFactor: number;
 };
 
 function packColor(color: Color): [number, number] {
@@ -94,7 +111,7 @@ interface AttributeBinder {
         featureState: FeatureState,
         options: PaintOptions
     ): void;
-    upload(a: Context): void;
+    upload(context: RenderUploadContext): void;
     destroy(): void;
 }
 
@@ -243,9 +260,9 @@ class SourceExpressionBinder implements AttributeBinder {
         }
     }
 
-    upload(context: Context) {
+    upload(context: RenderUploadContext) {
         if (this.paintVertexArray?.arrayBuffer.byteLength) {
-            if (this.paintVertexBuffer?.buffer) {
+            if (this.paintVertexBuffer) {
                 this.paintVertexBuffer.updateData(this.paintVertexArray);
             } else {
                 this.paintVertexBuffer = context.createVertexBuffer(this.paintVertexArray, this.paintVertexAttributes, this.expression.isStateDependent);
@@ -319,9 +336,9 @@ class CompositeExpressionBinder implements AttributeBinder, UniformBinder {
         }
     }
 
-    upload(context: Context) {
+    upload(context: RenderUploadContext) {
         if (this.paintVertexArray?.arrayBuffer.byteLength) {
-            if (this.paintVertexBuffer?.buffer) {
+            if (this.paintVertexBuffer) {
                 this.paintVertexBuffer.updateData(this.paintVertexArray);
             } else {
                 this.paintVertexBuffer = context.createVertexBuffer(this.paintVertexArray, this.paintVertexAttributes, this.expression.isStateDependent);
@@ -411,7 +428,7 @@ abstract class CrossFadedBinder<T> implements AttributeBinder {
         }
     }
 
-    upload(context: Context) {
+    upload(context: RenderUploadContext) {
         if (this.zoomInPaintVertexArray?.arrayBuffer.byteLength && this.zoomOutPaintVertexArray?.arrayBuffer.byteLength) {
             const attributes = this.getVertexAttributes();
             this.zoomInPaintVertexBuffer = context.createVertexBuffer(this.zoomInPaintVertexArray, attributes, this.expression.isStateDependent);
@@ -541,6 +558,41 @@ export class ProgramConfiguration {
     getMaxValue(property: string): number {
         const binder = this.binders[property];
         return binder instanceof SourceExpressionBinder || binder instanceof CompositeExpressionBinder ? binder.maxValue : 0;
+    }
+
+    /**
+     * Returns uploaded paint attributes and composite interpolation factors without
+     * exposing WebGL uniforms. Renderer backends use this to consume the bucket's
+     * existing CPU-generated paint arrays.
+     */
+    getPaintAttributes(globals: GlobalProperties): PaintAttribute[] {
+        const attributes: PaintAttribute[] = [];
+
+        for (const property in this.binders) {
+            const binder = this.binders[property];
+            if (binder instanceof SourceExpressionBinder && binder.paintVertexBuffer) {
+                attributes.push({
+                    property,
+                    name: binder.paintVertexAttributes[0].name,
+                    kind: 'source',
+                    valueType: binder.type as 'number' | 'color',
+                    vertexBuffer: binder.paintVertexBuffer,
+                    interpolationFactor: 0
+                });
+            } else if (binder instanceof CompositeExpressionBinder && binder.paintVertexBuffer) {
+                const currentZoom = binder.useIntegerZoom ? Math.floor(globals.zoom) : globals.zoom;
+                attributes.push({
+                    property,
+                    name: binder.paintVertexAttributes[0].name,
+                    kind: 'composite',
+                    valueType: binder.type as 'number' | 'color',
+                    vertexBuffer: binder.paintVertexBuffer,
+                    interpolationFactor: clamp(binder.expression.interpolationFactor(currentZoom, binder.zoom, binder.zoom + 1), 0, 1)
+                });
+            }
+        }
+
+        return attributes;
     }
 
     populatePaintArrays(newLength: number, feature: Feature, options: PaintOptions): void {
@@ -686,7 +738,7 @@ export class ProgramConfiguration {
         }
     }
 
-    upload(context: Context): void {
+    upload(context: RenderUploadContext): void {
         for (const property in this.binders) {
             const binder = this.binders[property];
             if (binder instanceof SourceExpressionBinder || binder instanceof CompositeExpressionBinder || binder instanceof CrossFadedBinder)
@@ -743,7 +795,7 @@ export class ProgramConfigurationSet<Layer extends TypedStyleLayer> {
         return this.programConfigurations[layerId];
     }
 
-    upload(context: Context): void {
+    upload(context: RenderUploadContext): void {
         if (!this.needsUpload) return;
         for (const layerId in this.programConfigurations) {
             this.programConfigurations[layerId].upload(context);

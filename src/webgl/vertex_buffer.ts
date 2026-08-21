@@ -6,6 +6,7 @@ import type {
 
 import type {Program} from './program.ts';
 import type {Context} from './context.ts';
+import type {BackendBuffer, BackendDevice} from '../render/upload_context.ts';
 
 /**
  * An Enum for AttributeType
@@ -30,23 +31,48 @@ export class VertexBuffer {
     attributes: readonly StructArrayMember[];
     itemSize: number;
     dynamicDraw: boolean;
-    context: Context;
-    buffer: WebGLBuffer;
+    context: Context | null;
+    /** Optional backend device used to replace the luma buffer after repacking. */
+    private device: BackendDevice | null;
+    buffer: WebGLBuffer | null;
+    /** Backend buffer used by luma instead of a directly managed WebGL buffer. */
+    lumaBuffer: BackendBuffer | null;
+    /** Whether one-byte vertices are expanded to WebGPU's minimum vertex stride. */
+    private lumaVertexBytePadding: boolean;
 
     /**
      * @param dynamicDraw - Whether this buffer will be repeatedly updated.
      */
-    constructor(context: Context, array: StructArray, attributes: readonly StructArrayMember[], dynamicDraw?: boolean) {
+    constructor(
+        context: Context | null,
+        array: StructArray,
+        attributes: readonly StructArrayMember[],
+        dynamicDraw?: boolean,
+        device: BackendDevice | null = context?.device ?? null
+    ) {
         this.length = array.length;
         this.attributes = attributes;
         this.itemSize = array.bytesPerElement;
-        this.dynamicDraw = dynamicDraw;
+        this.dynamicDraw = Boolean(dynamicDraw);
 
         this.context = context;
-        const gl = context.gl;
-        this.buffer = gl.createBuffer();
-        context.bindVertexBuffer.set(this.buffer);
-        gl.bufferData(gl.ARRAY_BUFFER, array.arrayBuffer, this.dynamicDraw ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
+        this.device = device;
+        this.buffer = null;
+        this.lumaBuffer = null;
+        this.lumaVertexBytePadding = false;
+
+        if (device) {
+            this.lumaBuffer = device.createBuffer({
+                data: new Uint8Array(array.arrayBuffer),
+                usage: 0x0020 | 0x0008
+            });
+        } else {
+            if (!context) throw new Error('A WebGL context or backend device is required to create a vertex buffer');
+            const gl = context.gl;
+            this.buffer = gl.createBuffer();
+            context.bindVertexBuffer.set(this.buffer);
+            gl.bufferData(gl.ARRAY_BUFFER, array.arrayBuffer, this.dynamicDraw ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
+        }
 
         if (!this.dynamicDraw) {
             array.freeBufferAfterUpload();
@@ -54,14 +80,44 @@ export class VertexBuffer {
     }
 
     bind(): void {
+        if (!this.buffer) return;
+        if (!this.context) throw new Error('Cannot bind a WebGL vertex buffer without a WebGL context');
         this.context.bindVertexBuffer.set(this.buffer);
     }
 
     updateData(array: StructArray): void {
         if (array.length !== this.length) throw new Error(`Length of new data is ${array.length}, which doesn't match current length of ${this.length}`);
-        const gl = this.context.gl;
-        this.bind();
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, array.arrayBuffer);
+        if (this.lumaBuffer) {
+            this.lumaBuffer.write(this.lumaVertexBytePadding ? this.getPaddedVertexBytes(array) : new Uint8Array(array.arrayBuffer));
+        } else {
+            const gl = this.context?.gl;
+            if (!gl) throw new Error('Cannot update a WebGL vertex buffer without a WebGL context');
+            this.bind();
+            gl.bufferSubData(gl.ARRAY_BUFFER, 0, array.arrayBuffer);
+        }
+    }
+
+    /**
+     * Expands a tightly packed byte attribute to a WebGPU-compatible four-byte
+     * vertex stride while keeping its shader-visible value in the first byte.
+     */
+    setLumaVertexBytePadding(array: StructArray): void {
+        const device = this.device;
+        if (!device || !this.lumaBuffer) return;
+        this.lumaVertexBytePadding = true;
+        this.itemSize = 4;
+        this.lumaBuffer.destroy();
+        this.lumaBuffer = device.createBuffer({
+            data: this.getPaddedVertexBytes(array),
+            usage: 0x0020 | 0x0008
+        });
+    }
+
+    private getPaddedVertexBytes(array: StructArray): Uint8Array {
+        const source = new Uint8Array(array.arrayBuffer, 0, array.length * array.bytesPerElement);
+        const padded = new Uint8Array(source.length * 4);
+        for (let index = 0; index < source.length; index++) padded[index * 4] = source[index];
+        return padded;
     }
 
     enableAttributes(gl: WebGL2RenderingContext, program: Program<any>): void {
@@ -111,10 +167,13 @@ export class VertexBuffer {
      * Destroy the GL buffer bound to the given WebGL context
      */
     destroy(): void {
-        const gl = this.context.gl;
         if (this.buffer) {
+            const gl = this.context?.gl;
+            if (!gl) throw new Error('Cannot destroy a WebGL vertex buffer without a WebGL context');
             gl.deleteBuffer(this.buffer);
-            delete this.buffer;
+            this.buffer = null;
         }
+        this.lumaBuffer?.destroy();
+        this.lumaBuffer = null;
     }
 }

@@ -15,6 +15,7 @@ import type {
     StructArrayMember
 } from '../util/struct_array.ts';
 import type {Color} from '@maplibre/maplibre-gl-style-spec';
+import type {BackendDevice, RenderUploadContext} from '../render/upload_context.ts';
 
 type ClearArgs = {
     color?: Color;
@@ -26,8 +27,10 @@ type ClearArgs = {
  * @internal
  * A webgl wrapper class to allow injection, mocking and abstraction
  */
-export class Context {
+export class Context implements RenderUploadContext {
     gl: WebGL2RenderingContext;
+    /** Optional backend device used when luma WebGL reuses this state wrapper. */
+    device: BackendDevice | null;
 
     currentNumAttributes: number;
     maxTextureSize: number;
@@ -67,8 +70,9 @@ export class Context {
     extTextureFilterAnisotropic: EXT_texture_filter_anisotropic | null;
     extTextureFilterAnisotropicMax?: GLfloat;
 
-    constructor(gl: WebGL2RenderingContext) {
+    constructor(gl: WebGL2RenderingContext, device: BackendDevice | null = null) {
         this.gl = gl;
+        this.device = device;
         this.clearColor = new ClearColor(this);
         this.clearDepth = new ClearDepth(this);
         this.clearStencil = new ClearStencil(this);

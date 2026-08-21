@@ -7,14 +7,35 @@ const production = process.env.BUILD === 'production';
 const typesOnly = process.env.BUILD === 'types';
 const outputPostfix = production ? '' : '-dev';
 
+const lumaPackages = ['@luma.gl/core', '@luma.gl/webgl', '@luma.gl/webgpu'];
+
 const dtsBundle: RolldownOptions = {
-    input: {'maplibre-gl': 'src/index.ts'},
+    input: {
+        'maplibre-gl': 'src/index.ts',
+        'maplibre-gl-luma': 'src/luma-core/index.ts'
+    },
     output: {
         dir: 'dist',
         format: 'es',
     },
-    external: Object.keys(packageJSON.dependencies),
+    external: [...Object.keys(packageJSON.dependencies), ...lumaPackages],
     plugins: [dts({emitDtsOnly: true, oxc: true})],
+};
+
+const lumaBundle: RolldownOptions = {
+    input: {'maplibre-gl-luma': 'src/luma-core/index.ts'},
+    external: lumaPackages,
+    platform: 'browser',
+    treeshake: production,
+    output: {
+        dir: 'dist',
+        format: 'es',
+        sourcemap: true,
+        banner,
+        minify: production ? true : 'dce-only',
+        entryFileNames: `[name]${outputPostfix}.mjs`,
+        chunkFileNames: `maplibre-gl-luma-shared${outputPostfix}.mjs`,
+    },
 };
 
 const config: RolldownOptions[] = defineConfig(typesOnly ? [dtsBundle] : [
@@ -35,6 +56,7 @@ const config: RolldownOptions[] = defineConfig(typesOnly ? [dtsBundle] : [
             chunkFileNames: `maplibre-gl-shared${outputPostfix}.mjs`,
         },
     },
+    lumaBundle,
     ...(production ? [dtsBundle] : []),
 ]);
 

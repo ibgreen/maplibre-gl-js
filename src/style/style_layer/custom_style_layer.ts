@@ -1,5 +1,6 @@
 import {StyleLayer} from '../style_layer.ts';
 import {ValidationError} from '@maplibre/maplibre-gl-style-spec';
+import {warnOnce} from '../../util/util.ts';
 import type {Map} from '../../ui/map.ts';
 import type {mat4} from 'gl-matrix';
 import type {LayerSpecification} from '@maplibre/maplibre-gl-style-spec';
@@ -342,12 +343,17 @@ export class CustomStyleLayer extends StyleLayer {
     }
 
     onAdd: (map: Map) => void = (map: Map) => {
+        if (map.painter?.rendererBackend.type === 'luma') {
+            warnOnce(`Custom layer '${this.id}' is not supported by the experimental luma renderer.`);
+            return;
+        }
         if (this.implementation.onAdd) {
             this.implementation.onAdd(map, map.painter.context.gl);
         }
     };
 
     onRemove: (map: Map) => void = (map: Map) => {
+        if (map.painter?.rendererBackend.type === 'luma') return;
         if (this.implementation.onRemove) {
             this.implementation.onRemove(map, map.painter.context.gl);
         }
