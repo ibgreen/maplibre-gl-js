@@ -51,7 +51,7 @@ export function getVertexArray(
         const destroyVertexArray = vertexArray.destroy.bind(vertexArray);
         vertexArray.destroy = () => {
             destroyVertexArray();
-            // luma.gl 9.3.6's WebGPUVertexArray.destroy() is empty and does not
+            // luma.gl 9.4.0-beta.3's WebGPUVertexArray.destroy() is empty and does not
             // run base Resource teardown, leaving its active-resource count stale.
             if (!vertexArray.destroyed) Resource.prototype.destroy.call(vertexArray);
         };
@@ -77,7 +77,7 @@ export function getVertexArray(
     return vertexArray;
 }
 
-/** Issues one portable indexed draw despite luma 9.3's backend option differences. */
+/** Issues one portable indexed draw despite luma 9.4 beta's backend option differences. */
 export function drawIndexed(
     pipeline: RenderPipeline,
     renderPass: RenderPass,

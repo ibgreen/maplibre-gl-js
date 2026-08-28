@@ -9,7 +9,14 @@ import {
 } from 'rolldown';
 
 /** Scenarios reported by the optional-renderer bundle-size measurement. */
-export type LumaBundleScenario = 'classic' | 'luma-webgl' | 'luma-webgpu' | 'luma-both';
+export type LumaBundleScenario =
+    | 'classic'
+    | 'luma-webgl'
+    | 'luma-webgpu'
+    | 'luma-both'
+    | 'luma-only-webgl'
+    | 'luma-only-webgpu'
+    | 'luma-only-both';
 
 /** Compressed and uncompressed JavaScript transferred by one scenario. */
 export type LumaBundleSize = {
@@ -26,23 +33,28 @@ export type LumaBundleSizeReport = Record<LumaBundleScenario, LumaBundleSize>;
 
 const CLASSIC_ENTRY_ID = 'virtual:maplibre-classic';
 const LUMA_ENTRY_ID = 'virtual:maplibre-luma';
+const LUMA_ONLY_ENTRY_ID = 'virtual:maplibre-luma-only';
 const LUMA_FACTORY_ENTRY_ID = 'virtual:maplibre-luma-factory';
 const SCENARIOS: LumaBundleScenario[] = [
     'classic',
     'luma-webgl',
     'luma-webgpu',
-    'luma-both'
+    'luma-both',
+    'luma-only-webgl',
+    'luma-only-webgpu',
+    'luma-only-both'
 ];
 
 /** Creates consumer-like entries that make Rolldown tree-shake the public APIs. */
 function createEntryPlugin(repositoryRoot: string): Plugin {
     const maplibreEntry = path.join(repositoryRoot, 'src/index.ts');
     const lumaEntry = path.join(repositoryRoot, 'src/luma-core/index.ts');
+    const lumaOnlyEntry = path.join(repositoryRoot, 'src/luma-core/luma_only.ts');
 
     return {
         name: 'maplibre-luma-bundle-size-entries',
         resolveId(source) {
-            return source === CLASSIC_ENTRY_ID || source === LUMA_ENTRY_ID || source === LUMA_FACTORY_ENTRY_ID ? source : null;
+            return source === CLASSIC_ENTRY_ID || source === LUMA_ENTRY_ID || source === LUMA_ONLY_ENTRY_ID || source === LUMA_FACTORY_ENTRY_ID ? source : null;
         },
         load(id) {
             if (id === CLASSIC_ENTRY_ID) {
@@ -54,10 +66,33 @@ function createEntryPlugin(repositoryRoot: string): Plugin {
                     `export {createLumaRenderer} from ${JSON.stringify(lumaEntry)};`
                 ].join('\n');
             }
+            if (id === LUMA_ONLY_ENTRY_ID) {
+                return `export {Map} from ${JSON.stringify(lumaOnlyEntry)};`;
+            }
             if (id === LUMA_FACTORY_ENTRY_ID) {
                 return `export {createLumaRenderer} from ${JSON.stringify(lumaEntry)};`;
             }
             return null;
+        }
+    };
+}
+
+/** Redirects classic-only runtime modules to the luma-only placeholders. */
+function createLumaOnlyAliasPlugin(repositoryRoot: string): Plugin {
+    const aliases: Record<string, string> = {
+        [path.join(repositoryRoot, 'src/render/classic_painter_dependencies.ts')]: path.join(repositoryRoot, 'src/luma-core/classic_painter_dependencies_stub.ts'),
+        [path.join(repositoryRoot, 'src/webgl/render_to_texture.ts')]: path.join(repositoryRoot, 'src/luma-core/luma_only_render_to_texture.ts'),
+        [path.join(repositoryRoot, 'src/render/terrain.ts')]: path.join(repositoryRoot, 'src/luma-core/luma_only_terrain.ts'),
+        [path.join(repositoryRoot, 'src/webgl/texture.ts')]: path.join(repositoryRoot, 'src/luma-core/luma_only_texture.ts'),
+        [path.join(repositoryRoot, 'src/webgl/uniform_binding.ts')]: path.join(repositoryRoot, 'src/luma-core/luma_only_uniform_binding.ts'),
+        [path.join(repositoryRoot, 'src/webgl/program/raster_program.ts')]: path.join(repositoryRoot, 'src/luma-core/luma_only_raster_program.ts'),
+        [path.join(repositoryRoot, 'src/shaders/shaders.ts')]: path.join(repositoryRoot, 'src/luma-core/luma_only_shaders.ts')
+    };
+    return {
+        name: 'maplibre-luma-only-classic-exclusion',
+        resolveId(source, importer) {
+            if (!importer) return null;
+            return aliases[path.resolve(path.dirname(importer), source)] || null;
         }
     };
 }
@@ -80,11 +115,10 @@ function getBackendChunk(
     backendPackage: '@luma.gl/webgl' | '@luma.gl/webgpu'
 ): OutputChunk {
     const packagePath = `/${backendPackage}/`;
-    const chunk = lumaEntry.dynamicImports
-        .map((fileName) => chunks.get(fileName))
-        .find((candidate) => candidate && Object.keys(candidate.modules).some(
-            (id) => id.replaceAll('\\', '/').includes(packagePath)
-        ));
+    const chunk = [...chunks.values()].find((candidate) =>
+        Object.keys(candidate.modules).some((id) => id.replaceAll('\\', '/').includes(packagePath)) &&
+        (lumaEntry.dynamicImports.includes(candidate.fileName) || candidate.fileName !== lumaEntry.fileName)
+    );
 
     if (!chunk) {
         throw new Error(`Could not find the lazy ${backendPackage} device chunk`);
@@ -210,23 +244,29 @@ async function estimateClassicRendererSavings(): Promise<LumaBundleSize> {
  */
 export async function measureLumaBundleSizes(): Promise<LumaBundleSizeReport> {
     const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-    const bundle = await rolldown({
-        input: {
-            classic: CLASSIC_ENTRY_ID,
-            luma: LUMA_ENTRY_ID
-        },
-        platform: 'browser',
-        plugins: [createEntryPlugin(repositoryRoot)],
-        treeshake: true
-    });
-
-    try {
-        const output = await bundle.generate({
-            format: 'esm',
-            minify: true,
-            entryFileNames: '[name].js',
-            chunkFileNames: '[name]-[hash].js'
+    async function generateBundle(input: Record<string, string>, plugins: Plugin[] = []): Promise<RolldownOutput> {
+        const bundle = await rolldown({
+            input,
+            platform: 'browser',
+            plugins: [createEntryPlugin(repositoryRoot), ...plugins],
+            treeshake: true
         });
+        try {
+            return await bundle.generate({
+                format: 'esm',
+                minify: true,
+                entryFileNames: '[name].js',
+                chunkFileNames: '[name]-[hash].js'
+            });
+        } finally {
+            await bundle.close();
+        }
+    }
+
+    const hybridOutput = await generateBundle({classic: CLASSIC_ENTRY_ID, luma: LUMA_ENTRY_ID});
+    const lumaOnlyOutput = await generateBundle({lumaOnly: LUMA_ONLY_ENTRY_ID}, [createLumaOnlyAliasPlugin(repositoryRoot)]);
+    {
+        const output = hybridOutput;
         const chunks = new Map(
             output.output
                 .filter((item): item is OutputChunk => item.type === 'chunk')
@@ -241,14 +281,30 @@ export async function measureLumaBundleSizes(): Promise<LumaBundleSizeReport> {
         const webglChunks = collectStaticClosure([webglEntry.fileName], chunks);
         const webgpuChunks = collectStaticClosure([webgpuEntry.fileName], chunks);
 
-        return {
+        const hybridSizes = {
             classic: measureChunks(classicChunks, chunks),
             'luma-webgl': measureChunks(unionChunkSets(lumaStaticChunks, webglChunks), chunks),
             'luma-webgpu': measureChunks(unionChunkSets(lumaStaticChunks, webgpuChunks), chunks),
             'luma-both': measureChunks(unionChunkSets(lumaStaticChunks, webglChunks, webgpuChunks), chunks)
         };
-    } finally {
-        await bundle.close();
+
+        const onlyChunks = new Map(
+            lumaOnlyOutput.output
+                .filter((item): item is OutputChunk => item.type === 'chunk')
+                .map((chunk) => [chunk.fileName, chunk])
+        );
+        const lumaOnlyEntry = getEntryChunk(lumaOnlyOutput, LUMA_ONLY_ENTRY_ID);
+        const lumaOnlyWebglEntry = getBackendChunk(lumaOnlyEntry, onlyChunks, '@luma.gl/webgl');
+        const lumaOnlyWebgpuEntry = getBackendChunk(lumaOnlyEntry, onlyChunks, '@luma.gl/webgpu');
+        const lumaOnlyStaticChunks = collectStaticClosure([lumaOnlyEntry.fileName], onlyChunks);
+        const lumaOnlyWebglChunks = collectStaticClosure([lumaOnlyWebglEntry.fileName], onlyChunks);
+        const lumaOnlyWebgpuChunks = collectStaticClosure([lumaOnlyWebgpuEntry.fileName], onlyChunks);
+        return {
+            ...hybridSizes,
+            'luma-only-webgl': measureChunks(unionChunkSets(lumaOnlyStaticChunks, lumaOnlyWebglChunks), onlyChunks),
+            'luma-only-webgpu': measureChunks(unionChunkSets(lumaOnlyStaticChunks, lumaOnlyWebgpuChunks), onlyChunks),
+            'luma-only-both': measureChunks(unionChunkSets(lumaOnlyStaticChunks, lumaOnlyWebglChunks, lumaOnlyWebgpuChunks), onlyChunks)
+        };
     }
 }
 
@@ -263,8 +319,8 @@ async function printReport(): Promise<void> {
     const classicRendererSavings = await estimateClassicRendererSavings();
     const classic = report.classic;
 
-    console.log('> The luma scenarios are additive: each still includes MapLibre\'s complete classic WebGL renderer.\n');
-    console.log('| Scenario | Minified | Gzip | Brotli | Gzip delta vs classic |');
+    console.log('> Hybrid luma scenarios include the classic renderer. Luma-only scenarios use the classic-free entry from the third stacked PR. Luma rows include the selected adapter chunk, which is lazy-loaded at runtime.\n');
+    console.log('| Scenario | Minified (including selected lazy adapter) | Gzip | Brotli | Gzip delta vs classic |');
     console.log('| --- | ---: | ---: | ---: | ---: |');
     for (const scenario of SCENARIOS) {
         const size = report[scenario];

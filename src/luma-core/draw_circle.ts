@@ -1,6 +1,6 @@
 import {Color} from '@maplibre/maplibre-gl-style-spec';
 
-import {circleUniformValues} from '../webgl/program/circle_program.ts';
+import {circleUniformValues} from './uniform_values.ts';
 import {translatePosition} from '../util/util.ts';
 import {createBufferLayout, drawIndexed, getVertexArray} from './luma_resources.ts';
 import type {LumaRendererBackend, UniformBinding} from './luma_renderer_backend.ts';

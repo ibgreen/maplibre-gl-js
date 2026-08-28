@@ -31,7 +31,7 @@ type TileClipRectangle = [minimumX: number, minimumY: number, maximumX: number, 
 /**
  * Computes regions of a retained parent tile covered by visible descendants.
  *
- * This is the luma-core fallback for MapLibre's stencil clipping. luma.gl 9.3
+ * This is the luma-core fallback for MapLibre's stencil clipping. luma.gl 9.4
  * does not configure a WebGPU render-pass stencil attachment, so encoding the
  * same coverage in portable uniforms keeps WebGL2 and WebGPU behavior aligned.
  */

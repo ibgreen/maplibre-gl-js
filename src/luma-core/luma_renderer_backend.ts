@@ -55,7 +55,7 @@ export class LumaRendererBackend implements RendererBackend {
     }
 
     /**
-     * Classic stencil masks are bypassed because luma 9.3 does not expose a
+     * Classic stencil masks are bypassed because the luma 9.4 beta does not expose a
      * working WebGPU stencil attachment. Luma tile shaders apply portable
      * boundary and descendant-overlap clipping instead.
      */
@@ -126,7 +126,7 @@ export class LumaRendererBackend implements RendererBackend {
             throw new Error(`Uniform data requires ${data.byteLength} bytes, exceeding the device limit of ${maximumBindingByteLength}`);
         }
 
-        // luma 9.3.6 declares buffer-range bindings in core and implements them
+        // luma 9.4.0-beta.3 declares buffer-range bindings in core and implements them
         // in WebGL2, but its WebGPU bind-group helper drops range objects. Keep
         // distinct pooled buffers there until a stable luma release includes the
         // adapter implementation, preserving correct deferred command encoding.

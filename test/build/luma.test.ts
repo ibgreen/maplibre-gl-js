@@ -13,6 +13,26 @@ describe('optional luma build', () => {
         }
     });
 
+    test('luma-only bundle excludes classic renderer implementations', () => {
+        const lumaOnlyBundle = fs.readFileSync('dist/maplibre-gl-luma-only-dev.mjs', 'utf8');
+        const lumaOnlySourceMap = JSON.parse(
+            fs.readFileSync('dist/maplibre-gl-luma-only-dev.mjs.map', 'utf8')
+        ) as {sources: string[]};
+
+        expect(lumaOnlyBundle.length).toBeGreaterThan(0);
+        expect(lumaOnlyBundle).toContain('maplibre-gl-luma-only');
+        // The luma-only build keeps small unsupported-path placeholders, but it
+        // must not pull in the implementation modules for the direct WebGL backend.
+        for (const classicModule of [
+            '../src/webgl/context.ts',
+            '../src/webgl/program.ts',
+            '../src/webgl/draw/draw_background.ts',
+            '../src/shaders/shaders.ts'
+        ]) {
+            expect(lumaOnlySourceMap.sources).not.toContain(classicModule);
+        }
+    });
+
     test('default bundles do not import luma packages', () => {
         const defaultBundles = [
             fs.readFileSync('dist/maplibre-gl-dev.mjs', 'utf8'),

@@ -8,21 +8,24 @@ import rasterBoundsAttributes from '../data/raster_bounds_attributes.ts';
 import posAttributes from '../data/pos_attributes.ts';
 import {type ProgramConfiguration} from '../data/program_configuration.ts';
 import {CrossTileSymbolIndex} from '../symbol/cross_tile_symbol_index.ts';
-import {shaders} from '../shaders/shaders.ts';
-import {Program} from '../webgl/program.ts';
-import {programUniforms} from '../webgl/program/program_uniforms.ts';
-import {Context} from '../webgl/context.ts';
+import {
+    Program,
+    programUniforms,
+    Context,
+    DepthMode,
+    StencilMode,
+    ColorMode,
+    CullFaceMode,
+    Texture,
+    selectDebugSource,
+    webglDrawFunctions,
+    WebGLRendererBackend,
+    shaders
+} from './classic_painter_dependencies.ts';
 import type {RenderUploadContext} from './upload_context.ts';
-import {DepthMode} from '../webgl/depth_mode.ts';
-import {StencilMode} from '../webgl/stencil_mode.ts';
-import {ColorMode} from '../webgl/color_mode.ts';
-import {CullFaceMode} from '../webgl/cull_face_mode.ts';
-import {Texture} from '../webgl/texture.ts';
 import {Color} from '@maplibre/maplibre-gl-style-spec';
-import {selectDebugSource, webglDrawFunctions} from '../webgl/draw/index.ts';
 import type {DrawFunctions} from './draw_functions.ts';
 import type {RendererBackend} from './renderer_backend.ts';
-import {WebGLRendererBackend} from '../webgl/webgl_renderer_backend.ts';
 import {type OverscaledTileID} from '../tile/tile_id.ts';
 import {Mesh} from './mesh.ts';
 import {MercatorShaderDefine, MercatorShaderVariantKey} from '../geo/projection/mercator_projection.ts';
