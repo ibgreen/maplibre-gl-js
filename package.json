@@ -25,6 +25,10 @@
       "types": "./dist/maplibre-gl-luma.d.ts",
       "import": "./dist/maplibre-gl-luma.mjs"
     },
+    "./luma-only": {
+      "types": "./dist/maplibre-gl-luma-only.d.ts",
+      "import": "./dist/maplibre-gl-luma-only.mjs"
+    },
     "./dist/*": "./dist/*",
     "./package.json": "./package.json"
   },
@@ -52,9 +56,9 @@
     "tinyqueue": "^3.0.0"
   },
   "peerDependencies": {
-    "@luma.gl/core": "9.3.6",
-    "@luma.gl/webgl": "9.3.6",
-    "@luma.gl/webgpu": "9.3.6"
+    "@luma.gl/core": "9.4.0-beta.3",
+    "@luma.gl/webgl": "9.4.0-beta.3",
+    "@luma.gl/webgpu": "9.4.0-beta.3"
   },
   "peerDependenciesMeta": {
     "@luma.gl/core": {
@@ -70,9 +74,9 @@
   "devDependencies": {
     "@mapbox/mapbox-gl-rtl-text": "^0.4.0",
     "@mapbox/mvt-fixtures": "^4.0.0",
-    "@luma.gl/core": "9.3.6",
-    "@luma.gl/webgl": "9.3.6",
-    "@luma.gl/webgpu": "9.3.6",
+    "@luma.gl/core": "9.4.0-beta.3",
+    "@luma.gl/webgl": "9.4.0-beta.3",
+    "@luma.gl/webgpu": "9.4.0-beta.3",
     "@stylistic/eslint-plugin": "^5.10.0",
     "@types/d3": "^7.4.3",
     "@types/earcut": "^3.0.0",

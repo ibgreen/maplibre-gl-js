@@ -88,7 +88,7 @@ async function createCoreWebGPUDevice(
 
 /**
  * Creates a WebGPU compatibility device for browsers that expose the
- * compatibility adapter feature level. luma 9.3.6 does not expose this
+ * compatibility adapter feature level. luma 9.4.0-beta.3 does not expose this
  * adapter option yet, so the native adapter is supplied to its Device wrapper.
  */
 async function createCompatibilityWebGPUDevice(

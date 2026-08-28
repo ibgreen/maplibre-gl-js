@@ -1,22 +1,37 @@
 {
     "classic": {
-        "raw": 940016,
+        "raw": 940006,
         "gzip": 240907,
-        "brotli": 199131
+        "brotli": 199146
     },
     "luma-webgl": {
-        "raw": 1221443,
-        "gzip": 317319,
-        "brotli": 265694
+        "raw": 1196498,
+        "gzip": 311530,
+        "brotli": 261476
     },
     "luma-webgpu": {
-        "raw": 1375957,
-        "gzip": 339183,
-        "brotli": 283632
+        "raw": 1187883,
+        "gzip": 305928,
+        "brotli": 256742
     },
     "luma-both": {
-        "raw": 1501631,
-        "gzip": 374325,
-        "brotli": 313709
+        "raw": 1283946,
+        "gzip": 334034,
+        "brotli": 281467
+    },
+    "luma-only-webgl": {
+        "raw": 1011965,
+        "gzip": 272220,
+        "brotli": 228318
+    },
+    "luma-only-webgpu": {
+        "raw": 1003337,
+        "gzip": 266604,
+        "brotli": 223590
+    },
+    "luma-only-both": {
+        "raw": 1099413,
+        "gzip": 294724,
+        "brotli": 248309
     }
 }

@@ -1,6 +1,6 @@
 import {Color} from '@maplibre/maplibre-gl-style-spec';
 
-import {lineSDFUniformValues, lineUniformValues} from '../webgl/program/line_program.ts';
+import {lineSDFUniformValues, lineUniformValues} from './uniform_values.ts';
 import {createBufferLayout, drawIndexed, getVertexArray} from './luma_resources.ts';
 import type {LumaRendererBackend} from './luma_renderer_backend.ts';
 import {

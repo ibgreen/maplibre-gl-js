@@ -27,16 +27,16 @@ This split follows the review guidance on [PR #7411](https://github.com/maplibre
 
 ## Bundle-size baseline
 
-Bundle size is measured as a consumer build rather than from the optional entry in isolation. One multi-entry production bundle exports `Map` for the classic scenario and exports both `Map` and `createLumaRenderer` for the luma scenarios. The report follows static imports from each entry, then adds the selected lazy device implementation. Shared chunks are counted once.
+Bundle size is measured as a consumer build rather than from the optional entry in isolation. One multi-entry production bundle exports `Map` for the classic scenario and exports both `Map` and `createLumaRenderer` for the luma scenarios. The report follows static imports from each entry, then adds the selected **lazy device implementation**. Shared chunks are counted once.
 
 **The luma rows are additive builds: each still includes MapLibre's complete classic WebGL renderer. They measure the current cost of adding luma, not the size of a luma replacement after classic WebGL is removed.**
 
 | Scenario | Minified | Gzip | Brotli | Gzip delta vs classic |
 | --- | ---: | ---: | ---: | ---: |
 | Classic | 940.0 kB | 240.9 kB | 199.1 kB | — |
-| Classic + luma WebGL2 | 1,221.4 kB | 317.3 kB | 265.7 kB | +76.4 kB |
-| Classic + luma WebGPU | 1,376.0 kB | 339.2 kB | 283.6 kB | +98.3 kB |
-| Classic + both luma device implementations | 1,501.6 kB | 374.3 kB | 313.7 kB | +133.4 kB |
+| Classic + luma WebGL2 (selected adapter lazy-loaded) | 1,196.5 kB | 311.5 kB | 261.5 kB | +70.6 kB |
+| Classic + luma WebGPU (selected adapter lazy-loaded) | 1,187.9 kB | 305.9 kB | 256.7 kB | +65.0 kB |
+| Classic + both luma device implementations (both adapters lazy-loaded) | 1,283.9 kB | 334.0 kB | 281.5 kB | +93.1 kB |
 
 These numbers cover minified main-thread JavaScript. They exclude the MapLibre worker, CSS, map styles, tiles, and application code because those costs are common to every scenario. Each generated JavaScript chunk is compressed separately with gzip level 9 and Brotli quality 11, matching how split chunks are transferred and cached. The `luma-both` case models an application that fetches both lazy implementations, such as a failed WebGPU attempt followed by WebGL2 fallback.
 
@@ -48,15 +48,30 @@ npm run bundle-size-luma
 
 The exact-byte baseline in `test/build/luma_bundle_size.json` has an automated regression budget. Size reductions are accepted automatically; growth over 10 kB minified, 2 kB gzip, or 2 kB Brotli requires review and a deliberate baseline update. This complements the [luma.gl bundle-size tracker](https://github.com/visgl/luma.gl/issues/2852), which measures the packages independently.
 
-The optional entry dynamically imports the selected adapter. Explicit WebGL2 or WebGPU mode therefore loads one adapter; automatic mode loads WebGPU first and loads WebGL2 only after a failed WebGPU initialization. The default `maplibre-gl` entry remains luma-free.
+The optional entry dynamically imports the selected adapter. Explicit WebGL2 or WebGPU mode therefore loads one adapter; automatic mode loads WebGPU first and loads WebGL2 only after a failed WebGPU initialization. The adapter rows above include that selected lazy chunk so they describe the eventual transfer cost, while the initial entry download is smaller. The default `maplibre-gl` entry remains luma-free.
+
+### Classic-free tranche measurement
+
+The third stacked PR adds the experimental `maplibre-gl/luma-only` entry. It removes the direct WebGL backend implementation modules from that entry's dependency graph and leaves only small placeholders for rendering paths that the luma milestone does not support. Shared Map, style, tile, and bucket code remains present, so this is a replacement-size measurement rather than a claim that every WebGL-related type has disappeared.
+
+The luma-only rows include the initial luma-only entry **plus the selected adapter's lazy chunk**. In other words, `luma-only-webgl` fetches `@luma.gl/webgl` on demand, `luma-only-webgpu` fetches `@luma.gl/webgpu` on demand, and `luma-only-both` fetches both. This makes the comparison explicit: the adapter is not paid in the first JavaScript request, but it is included in the total transfer once that renderer is used.
+
+| Scenario | Minified | Gzip | Brotli | Gzip delta vs classic |
+| --- | ---: | ---: | ---: | ---: |
+| Classic | 940.0 kB | 240.9 kB | 199.1 kB | — |
+| Luma-only WebGL2 + lazy adapter | 1,012.0 kB | 272.2 kB | 228.3 kB | +31.3 kB |
+| Luma-only WebGPU + lazy adapter | 1,003.3 kB | 266.6 kB | 223.6 kB | +25.7 kB |
+| Luma-only both adapters (both lazy) | 1,099.4 kB | 294.7 kB | 248.3 kB | +53.8 kB |
+
+These are the first measured numbers for the classic-free entry. They show that removing the direct renderer modules does not make the luma prototype smaller than Classic yet: luma's backend-neutral implementation and the selected adapter still add roughly 26–31 kB gzip. They do, however, replace the classic renderer implementation rather than paying for both stacks. Run `npm run bundle-size-luma` to regenerate the table and the checked-in acceptance baseline.
 
 ### Deduplicated-renderer estimate
 
-The additive matrix is deliberately honest about the prototype today: every luma scenario still contains MapLibre's complete direct WebGL renderer. Removing that renderer requires architectural work, so no current build can measure the result exactly. The report therefore also makes a directional module-attribution estimate.
+The additive matrix is deliberately honest about the hybrid prototype: every non-`luma-only` scenario still contains MapLibre's complete direct WebGL renderer. The third tranche provides the first real replacement-size measurement; the report also keeps a directional module-attribution estimate for review.
 
 The estimator selects tree-shaken code owned by `src/webgl` and `src/shaders` that is not also reachable from the luma factory. It currently reports only **1.8 kB gzip**. That is a lower bound, not a credible forecast: the luma factory still imports `Painter`, whose default constructor path reaches the classic draw table, shaders, `Context`, and temporary WebGL buffer wrappers. Rolldown therefore marks most classic modules as shared even when luma WebGPU never executes them.
 
-The useful conclusion is that additive sizes are measurable today, while removal savings are not. A defensible deduplicated number requires a luma-only entry whose dependency graph no longer reaches the classic defaults. Until then, do not subtract a guessed WebGL saving from the table above.
+The useful conclusion is that the hybrid rows measure additive cost, while the luma-only rows measure the current replacement cost. The latter still retain shared Map orchestration and a few backend-neutral WebGL buffer wrappers, so further extraction can reduce the replacement size; no savings should be inferred by subtracting the estimated module attribution from either table.
 
 ## Trying the prototype
 
@@ -125,7 +140,7 @@ The current prototype keeps Mark's strongest architectural direction—using `@l
 
 ### Provenance and attribution
 
-This branch was intentionally started from current upstream `main`; it was not rebased onto or cherry-picked from Mark's branch. Most luma implementation files are therefore rewrites for the current MapLibre tree, luma 9.3 API, WebGPU, and context-free resource ownership. Git blame alone will not communicate that lineage.
+This branch was intentionally started from current upstream `main`; it was not rebased onto or cherry-picked from Mark's branch. Most luma implementation files are therefore rewrites for the current MapLibre tree, the luma 9.4 beta API, WebGPU, and context-free resource ownership. Git blame alone will not communicate that lineage.
 
 Review and PR material should explicitly credit Mark's prototype as the prior proof of direction, link the relevant commits below, and distinguish an idea or behavior that was reimplemented from code that was directly retained. If later work carries exact code or shaders forward, preserve authorship in the commit history rather than relying only on this document.
 
@@ -168,6 +183,7 @@ Renderer-neutral files in `src/render` are intended to be adaptable inputs to mi
 
 - The standard `maplibre-gl` entry does not import luma packages.
 - The optional `maplibre-gl/luma` entry creates a luma WebGL2 or WebGPU device with adapters passed directly to device creation.
+- The experimental `maplibre-gl/luma-only` entry defaults `Map` to luma and builds without the classic WebGL implementation modules. Its bundle is the relevant replacement-size measurement; it is intentionally separate from the compatibility-oriented `maplibre-gl/luma` entry.
 - WebGPU initialization does not create or request a WebGL compatibility context.
 - Background, fill, circle, line, raster, and an initial symbol path execute through luma core on planar Mercator maps.
 - Fill, line, circle, and raster shaders clip geometry to tile bounds and suppress retained parent fragments covered by visible descendants. Shared sparse-tile and out-of-bounds fixtures exercise this on both devices.
@@ -212,13 +228,13 @@ These results demonstrate feasibility, not complete renderer parity. Terrain, gl
 
 These are intentionally local and should be deleted when the corresponding luma release makes them unnecessary:
 
-- luma 9.3.6 WebGPU does not preserve buffer-range objects when creating bind groups. WebGPU therefore uses a bounded pool of discrete immutable uniform buffers; WebGL2 uses aligned ranges in reusable uniform arenas.
-- luma 9.3.6's WebGPU render pass hard-codes the absence of a stencil aspect, even when a depth/stencil pipeline format is selected. Tile layers therefore use portable fragment clipping: each tile uniform carries up to sixteen merged visible-descendant rectangles. This covers MapLibre's normal one- and two-generation fallback sets without raw WebGPU access. A more fragmented set may leave overlap beyond the bounded list; remove this fallback when the adapter supports stencil load/store operations.
+- luma 9.4.0-beta.3 WebGPU does not preserve buffer-range objects when creating bind groups. WebGPU therefore uses a bounded pool of discrete immutable uniform buffers; WebGL2 uses aligned ranges in reusable uniform arenas.
+- luma 9.4.0-beta.3's WebGPU render pass hard-codes the absence of a stencil aspect, even when a depth/stencil pipeline format is selected. Tile layers therefore use portable fragment clipping: each tile uniform carries up to sixteen merged visible-descendant rectangles. This covers MapLibre's normal one- and two-generation fallback sets without raw WebGPU access. A more fragmented set may leave overlap beyond the bounded list; remove this fallback when the adapter supports stencil load/store operations.
 - WebGPU requires a four-byte minimum stride for the one-byte symbol opacity attribute. `VertexBuffer.setLumaVertexBytePadding` repacks only that buffer without changing worker or bucket formats.
-- luma 9.3.6 `WebGPUVertexArray.destroy()` does not update the base resource statistic. The local vertex-array wrapper invokes base teardown so leak tests measure real lifetime correctly.
+- luma 9.4.0-beta.3 `WebGPUVertexArray.destroy()` does not update the base resource statistic. The local vertex-array wrapper invokes base teardown so leak tests measure real lifetime correctly.
 - Indexed draw options differ between the luma WebGL2 and WebGPU adapters. `drawIndexed` contains the single translation point for segment offsets.
 - GLSL ES 3.00 and WGSL remain separate shader sources. Typed block definitions keep their layouts and binding slots synchronized but do not solve long-term shader-source maintenance.
-- luma 9.3.6's WebGPU adapter does not accept a `featureLevel` option. The compatibility attempt requests the browser's `compatibility` adapter and wraps the resulting WebGPU device through luma's `WebGPUDevice`. This is intentionally isolated to device creation and should move into luma when it exposes the option directly.
+- luma 9.4.0-beta.3's WebGPU adapter does not accept a `featureLevel` option. The compatibility attempt requests the browser's `compatibility` adapter and wraps the resulting WebGPU device through luma's `WebGPUDevice`. This is intentionally isolated to device creation and should move into luma when it exposes the option directly.
 
 ## Boundaries to preserve
 
@@ -256,10 +272,11 @@ An upstream PR should satisfy all of these guardrails:
 
 1. **Base PR — renderer factory:** opaque selection, async initialization, cancellation, queued initial style/resize, device-loss reporting, and removal-before-ready. Classic construction remains synchronous and unchanged.
 2. **Stacked evaluation PR — luma backend:** optional entry, context-free uploads, typed UBO layouts, shaders, resource ownership, demo, and cross-device tests. This PR is independently discardable.
-3. **Drawable bridge — intentionally deferred:** replace the experimental draw table with the authoritative Phase 2 Drawable contract rather than asking that contract to depend on luma.
-4. **Render-pass contract:** align frame lifecycle, stencil clipping, and render-to-texture with Phase 4.2, using Mark's depth and clipping work as a behavioral reference.
-5. **Dual resource ownership:** evolve the upload seam and atlas revisions into Phase 4.3 buffer, texture, revision, destruction, and device-loss infrastructure.
-6. **Layer sequence:** validate background, fill, circle, and line in the Phase 4.4 through 4.7 order before proposing later layer work.
+3. **Classic-free distribution PR — this tranche:** isolate classic-only Painter, texture, terrain, RTT, shader, and uniform dependencies behind build-time boundaries, add the luma-only entry, and measure its real WebGL2/WebGPU artifacts against Classic.
+4. **Drawable bridge — intentionally deferred:** replace the experimental draw table with the authoritative Phase 2 Drawable contract rather than asking that contract to depend on luma.
+5. **Render-pass contract:** align frame lifecycle, stencil clipping, and render-to-texture with Phase 4.2, using Mark's depth and clipping work as a behavioral reference.
+6. **Dual resource ownership:** evolve the upload seam and atlas revisions into Phase 4.3 buffer, texture, revision, destruction, and device-loss infrastructure.
+7. **Layer sequence:** validate background, fill, circle, and line in the Phase 4.4 through 4.7 order before proposing later layer work.
 
 Each extraction should be reviewable and useful without requiring MapLibre to adopt luma. Luma-specific code should remain in the optional entry until the Phase 5 evaluation reaches an explicit adopt, partially adopt, or retain-direct-backends decision.
 

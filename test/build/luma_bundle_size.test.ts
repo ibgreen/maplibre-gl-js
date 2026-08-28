@@ -10,7 +10,10 @@ const SCENARIOS: LumaBundleScenario[] = [
     'classic',
     'luma-webgl',
     'luma-webgpu',
-    'luma-both'
+    'luma-both',
+    'luma-only-webgl',
+    'luma-only-webgpu',
+    'luma-only-both'
 ];
 
 // Reductions are always accepted. These budgets catch material growth while allowing
@@ -24,7 +27,7 @@ describe('luma consumer bundle size', () => {
 
     beforeAll(async () => {
         actualSizes = await measureLumaBundleSizes();
-    });
+    }, 60_000);
 
     for (const scenario of SCENARIOS) {
         test(`${scenario} stays within its bundle-size budget`, () => {

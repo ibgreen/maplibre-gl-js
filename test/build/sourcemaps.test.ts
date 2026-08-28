@@ -56,10 +56,11 @@ describe('main sourcemap', () => {
         const workerSourcemapJSON = await getSourceMapForFile(pathToFileURL(packageJson.module.replace(/maplibre-gl\.mjs$/, 'maplibre-gl-worker.mjs')));
         const sharedSourcemapJSON = await getSourceMapForFile(pathToFileURL(packageJson.module.replace(/maplibre-gl\.mjs$/, 'maplibre-gl-shared.mjs')));
         const lumaSourcemapJSON = await getSourceMapForFile(pathToFileURL(packageJson.module.replace(/maplibre-gl\.mjs$/, 'maplibre-gl-luma.mjs')));
+        const lumaOnlySourcemapJSON = await getSourceMapForFile(pathToFileURL(packageJson.module.replace(/maplibre-gl\.mjs$/, 'maplibre-gl-luma-only.mjs')));
         const sourceMapEntryRootDir = path.relative('.', dirname(packageJson.module));
 
         // Worker, shared, and optional luma code live in separate bundles, so union their sources.
-        const sourcemapEntriesNormalized = [...mainSourcemapJSON.sources, ...workerSourcemapJSON.sources, ...sharedSourcemapJSON.sources, ...lumaSourcemapJSON.sources]
+        const sourcemapEntriesNormalized = [...mainSourcemapJSON.sources, ...workerSourcemapJSON.sources, ...sharedSourcemapJSON.sources, ...lumaSourcemapJSON.sources, ...lumaOnlySourcemapJSON.sources]
             .map(f => path.join(sourceMapEntryRootDir, f));
 
         // *.mjs.map files should have these files
@@ -67,11 +68,15 @@ describe('main sourcemap', () => {
         const expectedEntriesInSourcemapJSON = srcFiles.filter(f => {
             if (f.endsWith('.test.ts') || f.endsWith('.bench.ts'))
                 return false;
+            if (f === path.join('src', 'luma-core', 'luma_webgpu_types.d.ts'))
+                return false;
             if (f.startsWith(path.join('src', 'style-spec')))
                 return false;
             if (f === path.join('src', 'util', 'test', 'util.ts'))
                 return false;
             if (f === path.join('src', 'render', 'draw_functions.ts'))
+                return false;
+            if (f === path.join('src', 'render', 'classic_painter_dependencies.ts'))
                 return false;
             if (f === path.join('src', 'render', 'renderer_backend.ts'))
                 return false;
@@ -82,7 +87,9 @@ describe('main sourcemap', () => {
 
         // actual files from *.mjs.map
         const actualEntriesInSourcemapJSON = sourcemapEntriesNormalized.filter(f => {
-            if (f.startsWith('node_modules'))
+            // Symlinked dependency trees can resolve to an absolute path in a
+            // source map (for example, ../../../../Users/.../node_modules).
+            if (f.includes('/node_modules/') || f.startsWith('node_modules'))
                 return false;
             return !f.startsWith(path.join('src', 'style-spec'));
         }).sort();
