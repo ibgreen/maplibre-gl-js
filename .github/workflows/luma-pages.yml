@@ -50,6 +50,9 @@ jobs:
           path: _site
 
   deploy:
+    # GitHub Pages is protected in the fork; feature branches can build the
+    # artifact for review but only the main branch may publish it.
+    if: github.ref == 'refs/heads/main'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
