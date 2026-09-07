@@ -1,4 +1,3 @@
-import {Resource} from '@luma.gl/core';
 import type {Bindings, Buffer, BufferLayout, Device, RenderPass, RenderPipeline, ShaderLayout, VertexArray, VertexFormat} from '@luma.gl/core';
 import type {Segment} from '../data/segment.ts';
 import type {StructArrayMember} from '../util/struct_array.ts';
@@ -47,23 +46,15 @@ export function getVertexArray(
     const bufferVertexOffset = device.type === 'webgpu' ? 0 : vertexOffset;
     const bufferLayout = vertexBuffers.map((vertexBuffer, index) => createBufferLayout(`buffer${index}`, vertexBuffer, bufferVertexOffset));
     vertexArray = device.createVertexArray({shaderLayout, bufferLayout});
-    if (device.type === 'webgpu') {
-        const destroyVertexArray = vertexArray.destroy.bind(vertexArray);
-        vertexArray.destroy = () => {
-            destroyVertexArray();
-            // luma.gl 9.3.6's WebGPUVertexArray.destroy() is empty and does not
-            // run base Resource teardown, leaving its active-resource count stale.
-            if (!vertexArray.destroyed) Resource.prototype.destroy.call(vertexArray);
-        };
-    }
-    const getMinimumAttributeLocation = (vertexBuffer: VertexBuffer): number => Math.min(...vertexBuffer.attributes.map((member) =>
-        shaderLayout.attributes?.find((attribute) => attribute.name === member.name)?.location ?? Number.MAX_SAFE_INTEGER));
-    const webGPUVertexBuffers = device.type === 'webgpu' ?
-        vertexBuffers.slice().sort((left, right) => getMinimumAttributeLocation(left) - getMinimumAttributeLocation(right)) : [];
-    for (const vertexBuffer of vertexBuffers) {
+    for (const [bufferIndex, vertexBuffer] of vertexBuffers.entries()) {
         if (!vertexBuffer.lumaBuffer) throw new Error('Expected an uploaded luma vertex buffer');
         if (device.type === 'webgpu') {
-            vertexArray.setBuffer(webGPUVertexBuffers.indexOf(vertexBuffer), vertexBuffer.lumaBuffer as Buffer);
+            // luma 9.4 resolves WebGPU physical shader slots from the logical
+            // BufferLayout name. The source array is deliberately not ordered by
+            // shader location: paint attributes retain MapLibre configuration order.
+            const bufferSlot = vertexArray.getBufferSlot(`buffer${bufferIndex}`);
+            if (bufferSlot === null) throw new Error(`Missing luma vertex-buffer slot ${bufferIndex}`);
+            vertexArray.setBuffer(bufferSlot, vertexBuffer.lumaBuffer as Buffer);
         } else {
             for (const member of vertexBuffer.attributes) {
                 const attribute = shaderLayout.attributes?.find((candidate) => candidate.name === member.name);
@@ -77,7 +68,7 @@ export function getVertexArray(
     return vertexArray;
 }
 
-/** Issues one portable indexed draw despite luma 9.3's backend option differences. */
+/** Issues one portable indexed draw despite luma 9.4's backend option differences. */
 export function drawIndexed(
     pipeline: RenderPipeline,
     renderPass: RenderPass,

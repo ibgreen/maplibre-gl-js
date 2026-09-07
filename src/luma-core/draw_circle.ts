@@ -3,7 +3,13 @@ import {Color} from '@maplibre/maplibre-gl-style-spec';
 import {circleUniformValues} from '../webgl/program/circle_program.ts';
 import {translatePosition} from '../util/util.ts';
 import {createBufferLayout, drawIndexed, getVertexArray} from './luma_resources.ts';
-import type {LumaRendererBackend} from './luma_renderer_backend.ts';
+import type {LumaRendererBackend, UniformBinding} from './luma_renderer_backend.ts';
+import {
+    getTileClippingUniformValues,
+    TILE_CLIPPING_GLSL,
+    TILE_CLIPPING_WGSL,
+    tileClippingUniformTypes
+} from './tile_clipping.ts';
 import {defineUniformBlock, type UniformPacking} from './uniform_abi.ts';
 
 import type {AttributeShaderType, BufferLayout, RenderPipeline, ShaderLayout} from '@luma.gl/core';
@@ -54,7 +60,8 @@ const CIRCLE_TILE_UNIFORM_BLOCK = defineUniformBlock('tile', {
     u_scale_with_map: 'f32',
     u_pitch_with_map: 'f32',
     u_factors0: 'vec4<f32>',
-    u_factors1: 'vec4<f32>'
+    u_factors1: 'vec4<f32>',
+    ...tileClippingUniformTypes
 } as const);
 
 const CIRCLE_LAYER_UNIFORM_BLOCK = defineUniformBlock('layer', {
@@ -70,8 +77,7 @@ type CircleDrawState = {
     segment: Segment;
     bucket: CircleBucket<CircleStyleLayer>;
     attributes: PaintAttribute[];
-    tileData: Uint8Array;
-    layerData: Uint8Array;
+    tileUniforms: UniformBinding;
 };
 
 const pipelineCaches = new WeakMap<LumaRendererBackend, globalThis.Map<string, CirclePipeline>>();
@@ -141,6 +147,7 @@ out vec3 v_data;
 out vec4 v_color;
 out vec4 v_stroke_color;
 out vec3 v_style;
+out vec2 v_tile_position;
 vec2 unpackFloat(float packedValue) {
     float highValue = floor(packedValue / 256.0);
     return vec2(highValue, packedValue - highValue * 256.0);
@@ -175,16 +182,21 @@ void main() {
     v_color.a *= opacity;
     v_color.rgb *= opacity;
     v_stroke_color *= stroke_opacity;
+    v_tile_position = center;
 }
 `,
         fragment: `#version 300 es
 precision highp float;
+${CIRCLE_TILE_UNIFORM_BLOCK.glslDeclaration}
 in vec3 v_data;
 in vec4 v_color;
 in vec4 v_stroke_color;
 in vec3 v_style;
+in vec2 v_tile_position;
 out vec4 fragColor;
+${TILE_CLIPPING_GLSL}
 void main() {
+    if (isTilePositionClipped(v_tile_position)) discard;
     float extrude_length = length(v_data.xy);
     float opacity_t = smoothstep(0.0, v_data.z, extrude_length - 1.0);
     float radius = v_style.x;
@@ -209,7 +221,7 @@ struct VertexInput { @location(0) a_pos: vec2<i32>${declarations ? `,\n    ${dec
 struct VertexOutput {
     @builtin(position) position: vec4<f32>, @location(0) data: vec3<f32>,
     @location(1) color: vec4<f32>, @location(2) strokeColor: vec4<f32>,
-    @location(3) style: vec3<f32>
+    @location(3) style: vec3<f32>, @location(4) tilePosition: vec2<f32>
 };
 fn unpackFloat(packedValue: f32) -> vec2<f32> {
     let highValue = floor(packedValue / 256.0);
@@ -245,9 +257,12 @@ fn floatMod(value: vec2<f32>, modulus: f32) -> vec2<f32> { return value - modulu
     output.color = color * opacity;
     output.strokeColor = stroke_color * stroke_opacity;
     output.style = vec3<f32>(radius, opacity, stroke_width);
+    output.tilePosition = center;
     return output;
 }
+${TILE_CLIPPING_WGSL}
 @fragment fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
+    if (isTilePositionClipped(input.tilePosition)) { discard; }
     let extrudeLength = length(input.data.xy);
     let opacityT = smoothstep(0.0, input.data.z, extrudeLength - 1.0);
     let radius = input.style.x;
@@ -354,6 +369,7 @@ export function drawLumaCircles(painter: Painter, tileManager: TileManager, laye
     const sortFeaturesByKey = !layer.layout.get('circle-sort-key').isConstant();
     const packing = backend.device.type === 'webgpu' ? 'wgsl-uniform' : 'std140';
     const layerData = createLayerData(layer, packing);
+    const layerUniforms = backend.writeUniforms(layerData);
     for (const coordinate of coordinates) {
         const tile = tileManager.getTile(coordinate);
         const bucket = tile.getBucket(layer) as CircleBucket<CircleStyleLayer>;
@@ -378,10 +394,12 @@ export function drawLumaCircles(painter: Painter, tileManager: TileManager, laye
             u_scale_with_map: uniforms.u_scale_with_map as number,
             u_pitch_with_map: uniforms.u_pitch_with_map as number,
             u_factors0: factors0,
-            u_factors1: factors1
+            u_factors1: factors1,
+            ...getTileClippingUniformValues(coordinate, coordinates)
         }, packing);
+        const tileUniforms = backend.writeUniforms(tileData);
         for (const segment of bucket.segments.get()) {
-            states.push({sortKey: segment.sortKey || 0, segment, bucket, attributes, tileData, layerData});
+            states.push({sortKey: segment.sortKey || 0, segment, bucket, attributes, tileUniforms});
         }
     }
     if (sortFeaturesByKey) states.sort((left, right) => left.sortKey - right.sortKey);
@@ -391,10 +409,8 @@ export function drawLumaCircles(painter: Painter, tileManager: TileManager, laye
         const {pipeline, shaderLayout} = getPipeline(backend, state.attributes, depthEnabled);
         const vertexBuffers = [state.bucket.layoutVertexBuffer, ...state.attributes.map((attribute) => attribute.vertexBuffer)];
         const vertexArray = getVertexArray(backend.device, `${pipeline.id}-${state.segment.vertexOffset}`, shaderLayout, vertexBuffers, state.bucket.indexBuffer, state.segment.vertexOffset);
-        const tileUniforms = backend.writeUniforms(state.tileData);
-        const layerUniforms = backend.writeUniforms(state.layerData);
         const depth = 1 - ((1 + painter.currentLayer) * painter.numSublayers) * painter.depthEpsilon;
         backend.getRenderPass().setParameters({viewport: [0, 0, painter.width, painter.height, depthEnabled ? depth : 0, depthEnabled ? depth : 1]});
-        drawIndexed(pipeline, backend.getRenderPass(), vertexArray, state.segment, {Tile: tileUniforms, Layer: layerUniforms});
+        drawIndexed(pipeline, backend.getRenderPass(), vertexArray, state.segment, {Tile: state.tileUniforms, Layer: layerUniforms});
     }
 }

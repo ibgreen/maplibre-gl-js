@@ -491,10 +491,10 @@ function drawSymbolBuffers(
     }, packing);
 
     const sampler = getSampler(backend);
+    const tileUniforms = backend.writeUniforms(tileData);
+    const layerUniforms = backend.writeUniforms(layerData);
     for (const segment of buffers.segments.get()) {
         const vertexArray = getVertexArray(backend.device, `${pipeline.id}-${segment.vertexOffset}`, shaderLayout, vertexBuffers, buffers.indexBuffer, segment.vertexOffset);
-        const tileUniforms = backend.writeUniforms(tileData);
-        const layerUniforms = backend.writeUniforms(layerData);
         const depth = 1 - ((1 + painter.currentLayer) * painter.numSublayers) * painter.depthEpsilon;
         backend.getRenderPass().setParameters({viewport: [0, 0, painter.width, painter.height, depth, depth]});
         drawIndexed(pipeline, backend.getRenderPass(), vertexArray, segment, {

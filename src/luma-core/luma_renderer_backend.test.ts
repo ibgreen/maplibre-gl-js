@@ -7,7 +7,8 @@ import type {Device} from '@luma.gl/core';
 function createTestBackend(
     uniformArenaByteLength = 512,
     maximumUniformBindingByteLength = 65536,
-    deviceType: 'webgl' | 'webgpu' = 'webgl'
+    deviceType: 'webgl' | 'webgpu' = 'webgl',
+    lost: Promise<{message: string}> = new Promise(() => {})
 ) {
     const buffers: Array<{write: ReturnType<typeof vi.fn>; destroy: ReturnType<typeof vi.fn>}> = [];
     const renderPass = {end: vi.fn(), setParameters: vi.fn()};
@@ -17,7 +18,7 @@ function createTestBackend(
             minUniformBufferOffsetAlignment: 256,
             maxUniformBufferBindingSize: maximumUniformBindingByteLength
         },
-        lost: new Promise(() => {}),
+        lost,
         createBuffer: vi.fn(() => {
             const buffer = {write: vi.fn(), destroy: vi.fn()};
             buffers.push(buffer);
@@ -76,7 +77,7 @@ describe('LumaRendererBackend', () => {
         backend.destroy();
     });
 
-    test('keeps pooled immutable buffers for WebGPU until luma supports binding ranges', () => {
+    test('uses aligned uniform ranges for WebGPU', () => {
         const {backend, device, buffers} = createTestBackend(512, 65536, 'webgpu');
         const firstData = new Float32Array([1]);
         const secondData = new Float32Array([2]);
@@ -89,11 +90,11 @@ describe('LumaRendererBackend', () => {
         const reusedBinding = backend.writeUniforms(secondData);
         backend.endFrame();
 
-        expect(device.createBuffer).toHaveBeenCalledTimes(2);
-        expect(firstBinding).toBe(buffers[0]);
-        expect(secondBinding).toBe(buffers[1]);
-        expect(reusedBinding).toBe(buffers[0]);
-        expect(buffers[0].write).toHaveBeenCalledTimes(2);
+        expect(device.createBuffer).toHaveBeenCalledTimes(1);
+        expect(firstBinding).toEqual({buffer: buffers[0], offset: 0, size: 4});
+        expect(secondBinding).toEqual({buffer: buffers[0], offset: 256, size: 4});
+        expect(reusedBinding).toEqual({buffer: buffers[0], offset: 0, size: 4});
+        expect(buffers[0].write).toHaveBeenCalledTimes(3);
         backend.destroy();
         expect(buffers.every((buffer) => buffer.destroy.mock.calls.length === 1)).toBe(true);
     });
@@ -107,5 +108,19 @@ describe('LumaRendererBackend', () => {
         expect(warning).toHaveBeenCalledTimes(2);
         backend.destroy();
         warning.mockRestore();
+    });
+
+    test('does not report intentional device destruction as device loss', async () => {
+        let resolveLost!: (value: {message: string}) => void;
+        const lost = new Promise<{message: string}>((resolve) => {
+            resolveLost = resolve;
+        });
+        const {backend} = createTestBackend(512, 65536, 'webgpu', lost);
+
+        backend.destroy();
+        resolveLost({message: 'Device was destroyed.'});
+
+        const result = await Promise.race([backend.lost.then(() => 'reported'), Promise.resolve('pending')]);
+        expect(result).toBe('pending');
     });
 });

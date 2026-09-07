@@ -94,7 +94,7 @@ export class Painter {
     drawFunctions: DrawFunctions;
     /** Frame lifecycle and capability surface for the active renderer. */
     rendererBackend: RendererBackend;
-    /** Legacy WebGL state wrapper; absent for context-free backends such as luma WebGPU. */
+    /** Legacy WebGL state wrapper; absent for all luma backends. */
     context: Context | null;
     /** Backend-neutral buffer upload surface used by buckets and tile meshes. */
     uploadContext: RenderUploadContext;

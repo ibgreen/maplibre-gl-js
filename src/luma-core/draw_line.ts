@@ -3,6 +3,12 @@ import {Color} from '@maplibre/maplibre-gl-style-spec';
 import {lineSDFUniformValues, lineUniformValues} from '../webgl/program/line_program.ts';
 import {createBufferLayout, drawIndexed, getVertexArray} from './luma_resources.ts';
 import type {LumaRendererBackend} from './luma_renderer_backend.ts';
+import {
+    getTileClippingUniformValues,
+    TILE_CLIPPING_GLSL,
+    TILE_CLIPPING_WGSL,
+    tileClippingUniformTypes
+} from './tile_clipping.ts';
 import {defineUniformBlock, type UniformPacking} from './uniform_abi.ts';
 
 import type {AttributeShaderType, BufferLayout, RenderPipeline, Sampler, ShaderLayout, Texture} from '@luma.gl/core';
@@ -49,7 +55,8 @@ const LINE_TILE_UNIFORM_BLOCK = defineUniformBlock('tile', {
     u_units_to_pixels: 'vec4<f32>',
     u_dash_scale: 'vec4<f32>',
     u_factors0: 'vec4<f32>',
-    u_factors1: 'vec4<f32>'
+    u_factors1: 'vec4<f32>',
+    ...tileClippingUniformTypes
 } as const);
 
 const LINE_LAYER_UNIFORM_BLOCK = defineUniformBlock('layer', {
@@ -199,7 +206,7 @@ void main() {
 `,
         fragment: `#version 300 es
 precision highp float;
-${dashed ? LINE_TILE_UNIFORM_BLOCK.glslDeclaration : ''}
+${LINE_TILE_UNIFORM_BLOCK.glslDeclaration}
 ${LINE_LAYER_UNIFORM_BLOCK.glslDeclaration}
 in vec2 v_normal;
 flat in vec2 v_width2;
@@ -210,8 +217,9 @@ flat in float v_blur;
 flat in float v_device_pixel_ratio;
 ${dashed ? 'uniform sampler2D DashTexture;\nin vec2 v_tex_a;\nin vec2 v_tex_b;\nflat in float v_floorwidth;' : ''}
 out vec4 fragColor;
+${TILE_CLIPPING_GLSL}
 void main() {
-    if (v_tile_position.x < 0.0 || v_tile_position.y < 0.0 || v_tile_position.x > 8192.0 || v_tile_position.y > 8192.0) discard;
+    if (isTilePositionClipped(v_tile_position)) discard;
     float dist = length(v_normal) * v_width2.x;
     float blur2 = (v_blur + 1.0 / v_device_pixel_ratio) * v_gamma_scale;
     float alpha = clamp(min(dist - (v_width2.y - blur2), v_width2.x - dist) / max(blur2, 0.000001), 0.0, 1.0);
@@ -305,8 +313,9 @@ fn floatMod(value: f32, divisor: f32) -> f32 { return value - divisor * floor(va
     ` : ''}
     return output;
 }
+${TILE_CLIPPING_WGSL}
 @fragment fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
-    if (input.tilePosition.x < 0.0 || input.tilePosition.y < 0.0 || input.tilePosition.x > 8192.0 || input.tilePosition.y > 8192.0) { discard; }
+    if (isTilePositionClipped(input.tilePosition)) { discard; }
     let distance = length(input.normal) * input.width2.x;
     let blurWidth = (input.blur + 1.0 / tile.u_translation_ratio.w) * input.gammaScale;
     var alpha = clamp(min(distance - (input.width2.y - blurWidth), input.width2.x - distance) / max(blurWidth, 0.000001), 0.0, 1.0);
@@ -442,6 +451,22 @@ export function drawLumaLine(painter: Painter, tileManager: TileManager, layer: 
     const dashFrom = dashed ? painter.lineAtlas.getDash(dashValue.from, round) : null;
     const dashTo = dashed ? painter.lineAtlas.getDash(dashValue.to, round) : null;
     const atlas = dashed ? getLineAtlasResources(backend, painter) : null;
+    const color = layer.paint.get('line-color').constantOr(Color.transparent);
+    const constantWidth = width.constantOr(1);
+    const floorwidth = (layer.paint as any).get('line-floorwidth').constantOr(constantWidth);
+    const layerData = LINE_LAYER_UNIFORM_BLOCK.pack({
+        u_color: getColorData(color),
+        u_style0: [
+            layer.paint.get('line-blur').constantOr(0),
+            opacity.constantOr(1),
+            layer.paint.get('line-gap-width').constantOr(0),
+            constantWidth
+        ],
+        u_style1: [layer.paint.get('line-offset').constantOr(0), floorwidth, layerOpacity, 0],
+        u_dash_from: dashed ? [0, dashFrom.y, dashFrom.height, dashFrom.width] : [0, 0, 0, 0],
+        u_dash_to: dashed ? [0, dashTo.y, dashTo.height, dashTo.width] : [0, 0, 0, 0]
+    }, packing);
+    const layerUniforms = backend.writeUniforms(layerData);
 
     for (const coordinate of coordinates) {
         const tile = tileManager.getTile(coordinate);
@@ -480,30 +505,13 @@ export function drawLumaLine(painter: Painter, tileManager: TileManager, layer: 
                 painter.lineAtlas.height
             ],
             u_factors0: factors0,
-            u_factors1: factors1
+            u_factors1: factors1,
+            ...getTileClippingUniformValues(coordinate, coordinates)
         }, packing);
-
-        const color = layer.paint.get('line-color').constantOr(Color.transparent);
-        const constantWidth = width.constantOr(1);
-        const floorwidth = (layer.paint as any).get('line-floorwidth').constantOr(constantWidth);
-        const layerData = LINE_LAYER_UNIFORM_BLOCK.pack({
-            u_color: getColorData(color),
-            u_style0: [
-                layer.paint.get('line-blur').constantOr(0),
-                opacity.constantOr(1),
-                layer.paint.get('line-gap-width').constantOr(0),
-                constantWidth
-            ],
-            u_style1: [layer.paint.get('line-offset').constantOr(0), floorwidth, layerOpacity, 0],
-            u_dash_from: dashed ? [0, dashFrom.y, dashFrom.height, dashFrom.width] : [0, 0, 0, 0],
-            u_dash_to: dashed ? [0, dashTo.y, dashTo.height, dashTo.width] : [0, 0, 0, 0]
-        }, packing);
-
+        const tileUniforms = backend.writeUniforms(tileData);
         const vertexBuffers = [bucket.layoutVertexBuffer, ...attributes.map((attribute) => attribute.vertexBuffer)];
         for (const segment of bucket.segments.get()) {
             const vertexArray = getVertexArray(backend.device, `${pipeline.id}-${segment.vertexOffset}`, shaderLayout, vertexBuffers, bucket.indexBuffer, segment.vertexOffset);
-            const tileUniforms = backend.writeUniforms(tileData);
-            const layerUniforms = backend.writeUniforms(layerData);
             const depth = 1 - ((1 + painter.currentLayer) * painter.numSublayers) * painter.depthEpsilon;
             backend.getRenderPass().setParameters({viewport: [0, 0, painter.width, painter.height, depth, depth]});
             drawIndexed(pipeline, backend.getRenderPass(), vertexArray, segment, {

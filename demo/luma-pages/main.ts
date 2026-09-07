@@ -25,9 +25,12 @@ const basemapSelect = getElement<HTMLSelectElement>('basemap-select');
 const rendererSelect = getElement<HTMLSelectElement>('renderer-select');
 const statusElement = getElement<HTMLSpanElement>('status');
 const statusIndicator = getElement<HTMLSpanElement>('status-indicator');
+const performanceElement = getElement<HTMLSpanElement>('performance');
 
 let map: maplibregl.Map | null = null;
 let renderGeneration = 0;
+let lastRenderTime = 0;
+let smoothedFrameTime = 0;
 
 maplibregl.setWorkerUrl(new URL('maplibre-gl-worker.mjs', document.baseURI).href);
 
@@ -74,6 +77,25 @@ function setStatus(state: 'loading' | 'ready' | 'error', message: string, detail
     statusIndicator.dataset.state = state;
 }
 
+/** Resets the interactive frame-time readout when the selected renderer changes. */
+function resetPerformanceMeasurement(): void {
+    lastRenderTime = 0;
+    smoothedFrameTime = 0;
+    performanceElement.textContent = 'Move map to measure FPS';
+}
+
+/** Updates a smoothed FPS sample from consecutive MapLibre render events. */
+function recordRenderPerformance(): void {
+    const renderTime = performance.now();
+    const frameTime = renderTime - lastRenderTime;
+    lastRenderTime = renderTime;
+    // Ignore the first frame after an idle period: its interval includes time
+    // during which MapLibre correctly did not request animation frames.
+    if (frameTime <= 0 || frameTime > 250) return;
+    smoothedFrameTime = smoothedFrameTime ? smoothedFrameTime * 0.8 + frameTime * 0.2 : frameTime;
+    performanceElement.textContent = `${Math.round(1000 / smoothedFrameTime)} FPS · ${smoothedFrameTime.toFixed(1)} ms`;
+}
+
 /** Recreates the map with the selected style and renderer while preserving the camera. */
 async function renderMap(): Promise<void> {
     const generation = ++renderGeneration;
@@ -91,6 +113,7 @@ async function renderMap(): Promise<void> {
     map?.remove();
     map = null;
     setStatus('loading', 'Initializing…');
+    resetPerformanceMeasurement();
 
     const renderer = rendererSelect.value as RendererType;
     const rendererOptions: Pick<MapOptions, 'renderer'> | Record<string, never> = renderer === 'maplibre' ? {} : {
@@ -105,6 +128,9 @@ async function renderMap(): Promise<void> {
     });
     map = nextMap;
     nextMap.addControl(new maplibregl.NavigationControl(), 'bottom-right');
+    nextMap.on('render', () => {
+        if (generation === renderGeneration) recordRenderPerformance();
+    });
     nextMap.on('error', (event) => {
         if (generation !== renderGeneration) return;
         const message = event.error?.message || String(event.error);

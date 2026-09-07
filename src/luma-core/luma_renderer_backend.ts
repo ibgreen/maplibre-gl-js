@@ -37,8 +37,6 @@ export class LumaRendererBackend implements RendererBackend {
     private uniformArenas: UniformArena[] = [];
     private uniformArenaCursor = 0;
     private uniformArenaByteLength: number;
-    private uniformBuffers: Array<{buffer: Buffer; byteLength: number}> = [];
-    private uniformBufferCursor = 0;
     private resources = new Set<{destroy(): void}>();
     private unsupportedLayerIds = new Set<string>();
     private destroyed = false;
@@ -51,10 +49,22 @@ export class LumaRendererBackend implements RendererBackend {
         this.device = device;
         this.uploadContext = new LumaUploadContext(device);
         this.uniformArenaByteLength = uniformArenaByteLength;
-        this.lost = device.lost.then(({message}) => new Error(`The luma ${device.type} device was lost: ${message}`));
+        // luma resolves `device.lost` when a device is explicitly destroyed as
+        // well as when the browser loses it. Keep intentional teardown out of
+        // MapLibre's runtime error channel so replacing a map does not report a
+        // spurious device-loss error to the next test or style load.
+        this.lost = new Promise((resolve) => {
+            device.lost.then(({message}) => {
+                if (!this.destroyed) resolve(new Error(`The luma ${device.type} device was lost: ${message}`));
+            });
+        });
     }
 
-    /** Tile stencil clipping is outside the first luma milestone. */
+    /**
+     * Classic stencil masks are bypassed because luma 9.4 does not expose a
+     * working WebGPU stencil attachment. Luma tile shaders apply portable
+     * boundary and descendant-overlap clipping instead.
+     */
     supportsTileClipping(): boolean {
         return false;
     }
@@ -89,7 +99,6 @@ export class LumaRendererBackend implements RendererBackend {
         if (this.renderPass) throw new Error('A luma render pass is already active');
         this.uniformArenaCursor = 0;
         for (const arena of this.uniformArenas) arena.byteOffset = 0;
-        this.uniformBufferCursor = 0;
         const framebuffer = this.device.getDefaultCanvasContext().getCurrentFramebuffer({
             depthStencilFormat: 'depth24plus'
         });
@@ -122,12 +131,6 @@ export class LumaRendererBackend implements RendererBackend {
             throw new Error(`Uniform data requires ${data.byteLength} bytes, exceeding the device limit of ${maximumBindingByteLength}`);
         }
 
-        // luma 9.3.6 declares buffer-range bindings in core and implements them
-        // in WebGL2, but its WebGPU bind-group helper drops range objects. Keep
-        // distinct pooled buffers there until a stable luma release includes the
-        // adapter implementation, preserving correct deferred command encoding.
-        if (this.device.type === 'webgpu') return this.writeDiscreteUniforms(data);
-
         const alignment = Math.max(4, this.device.limits?.minUniformBufferOffsetAlignment || 256);
         const allocationByteLength = alignTo(data.byteLength, alignment);
         let arena = this.uniformArenas[this.uniformArenaCursor];
@@ -148,24 +151,6 @@ export class LumaRendererBackend implements RendererBackend {
         arena.buffer.write(data, byteOffset);
         arena.byteOffset = byteOffset + allocationByteLength;
         return {buffer: arena.buffer, offset: byteOffset, size: data.byteLength};
-    }
-
-    private writeDiscreteUniforms(data: Float32Array | Uint8Array): Buffer {
-        const byteLength = alignTo(Math.max(256, data.byteLength), 4);
-        let allocation = this.uniformBuffers[this.uniformBufferCursor++];
-        if (allocation && allocation.byteLength < byteLength) {
-            allocation.buffer.destroy();
-            allocation = undefined;
-        }
-        if (!allocation) {
-            allocation = {
-                buffer: this.device.createBuffer({byteLength, usage: Buffer.UNIFORM | Buffer.COPY_DST}),
-                byteLength
-            };
-            this.uniformBuffers[this.uniformBufferCursor - 1] = allocation;
-        }
-        allocation.buffer.write(data);
-        return allocation.buffer;
     }
 
     /** Registers a backend-owned cached resource for deterministic teardown. */
@@ -205,8 +190,6 @@ export class LumaRendererBackend implements RendererBackend {
         this.resources.clear();
         for (const arena of this.uniformArenas) arena.buffer.destroy();
         this.uniformArenas = [];
-        for (const allocation of this.uniformBuffers) allocation.buffer.destroy();
-        this.uniformBuffers = [];
         this.device.destroy();
     }
 }

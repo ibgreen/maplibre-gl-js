@@ -18,6 +18,45 @@ The evaluation uses the backend-neutral luma `Device` API from `@luma.gl/core`. 
 | Is this complete renderer parity? | No. It is a planar Mercator prototype with explicit unsupported paths. |
 | What is most useful to review? | The lifecycle seam, context-free uploads, uniform ABI, resource ownership, shared fixtures, and the comparison with Mark Wilson's earlier branch. |
 
+## Bundle-size baseline
+
+Bundle size is measured as a consumer build rather than from the optional entry in isolation. One multi-entry production bundle exports `Map` for the classic scenario and exports both `Map` and `createLumaRenderer` for the luma scenarios. The report follows static imports from each entry, then adds the selected lazy device implementation. Shared chunks are counted once.
+
+| Scenario | Minified | Gzip | Brotli | Gzip delta vs classic |
+| --- | ---: | ---: | ---: | ---: |
+| Classic | 931.0 kB | 237.4 kB | 196.3 kB | — |
+| Luma + WebGL2 | 1,213.3 kB | 314.1 kB | 263.3 kB | +76.6 kB |
+| Luma + WebGPU | 1,405.9 kB | 345.3 kB | 288.6 kB | +107.9 kB |
+| Luma + both device implementations | 1,492.2 kB | 370.3 kB | 310.7 kB | +132.9 kB |
+
+These numbers cover minified main-thread JavaScript. They exclude the MapLibre worker, CSS, map styles, tiles, and application code because those costs are common to every scenario. Each generated JavaScript chunk is compressed separately with gzip level 9 and Brotli quality 11, matching how split chunks are transferred and cached. The `luma-both` case models an application that fetches both lazy implementations, such as a failed WebGPU attempt followed by WebGL2 fallback.
+
+Run the report with:
+
+```sh
+npm run bundle-size-luma
+```
+
+The exact-byte baseline in `test/build/luma_bundle_size.json` has an automated regression budget. Size reductions are accepted automatically; growth over 10 kB minified, 2 kB gzip, or 2 kB Brotli requires review and a deliberate baseline update. This complements the [luma.gl bundle-size tracker](https://github.com/visgl/luma.gl/issues/2852), which measures the packages independently.
+
+The current chunk graph also identifies a concrete optimization target: importing the optional luma entry statically imports both adapter roots, so WebGL adapter and developer-tool code is present in the static luma closure even when the selected device is WebGPU. Backend-specific optional entry points or lazy adapter imports should be evaluated before proposing adoption. The default `maplibre-gl` entry remains luma-free.
+
+### Deduplicated-renderer estimate
+
+The additive matrix is deliberately honest about the prototype today: every luma scenario still contains MapLibre's complete direct WebGL renderer. Removing that renderer requires architectural work, so no current build can measure the result exactly. The report therefore also makes a directional module-attribution estimate.
+
+The estimate selects tree-shaken code owned by `src/webgl` and `src/shaders`, excluding modules that the luma factory still reaches for temporary buffer wrappers or uniform-value helpers. It then compresses those rendered module bodies. This identifies approximately **41.2 kB gzip** or **35.7 kB Brotli** of directly attributable duplication. Because attribution occurs before final cross-module minification, it should be communicated as roughly **35–45 kB gzip**, not as an acceptance-test number.
+
+Subtracting the central estimate gives this planning view:
+
+| Hypothetical renderer set | Current gzip | Estimated gzip without direct WebGL duplication | Delta vs current classic |
+| --- | ---: | ---: | ---: |
+| Luma + WebGL2 | 314.1 kB | about 272.9 kB | about +35.4 kB |
+| Luma + WebGPU | 345.3 kB | about 304.1 kB | about +66.7 kB |
+| Luma + both device implementations | 370.3 kB | about 329.1 kB | about +91.7 kB |
+
+This is intentionally not a forecast of a completed renderer. It excludes classic-specific responsibilities outside `src/webgl` and `src/shaders` that might also disappear or shrink, while the incomplete luma renderer will gain code as more layer families reach parity. The estimate answers whether direct WebGL removal can offset a meaningful part of luma's cost; only a luma-only production build after the lifecycle, texture, source, and Painter dependencies are neutralized can establish the real total.
+
 ## Trying the prototype
 
 The optional entry keeps renderer internals opaque:
@@ -81,7 +120,7 @@ The current prototype keeps Mark's strongest architectural direction—using `@l
 
 ### Provenance and attribution
 
-This branch was intentionally started from current upstream `main`; it was not rebased onto or cherry-picked from Mark's branch. Most luma implementation files are therefore rewrites for the current MapLibre tree, luma 9.3 API, WebGPU, and context-free resource ownership. Git blame alone will not communicate that lineage.
+This branch was intentionally started from current upstream `main`; it was not rebased onto or cherry-picked from Mark's branch. Most luma implementation files are therefore rewrites for the current MapLibre tree, luma 9.4 API, WebGPU, and context-free resource ownership. Git blame alone will not communicate that lineage.
 
 Review and PR material should explicitly credit Mark's prototype as the prior proof of direction, link the relevant commits below, and distinguish an idea or behavior that was reimplemented from code that was directly retained. If later work carries exact code or shaders forward, preserve authorship in the commit history rather than relying only on this document.
 
@@ -95,7 +134,7 @@ Review and PR material should explicitly credit Mark's prototype as the prior pr
 | Blending and depth ([initial](https://github.com/mwilsnd/maplibre-gl-js/commit/bb84052ca), [correction](https://github.com/mwilsnd/maplibre-gl-js/commit/52253c043)) | The same behavioral concerns are represented in luma pipelines and depth sublayers | Add shared classic/luma assertions for every pass and sublayer |
 | Fill and pattern work ([fill](https://github.com/mwilsnd/maplibre-gl-js/commit/c59434151), [pattern](https://github.com/mwilsnd/maplibre-gl-js/commit/b2ffa5835)) | Solid/data-driven fill was reimplemented; background patterns work, but fill patterns remain unsupported | Port fill patterns after texture and clipping ownership are settled |
 | Line rendering ([commit](https://github.com/mwilsnd/maplibre-gl-js/commit/1f90ad3b8)) | Reimplemented for the demonstrated solid, data-driven, and constant-dash cases | Compare line edge cases and shader behavior before extending patterns and gradients |
-| Depth sublayers and clipping masks ([commit](https://github.com/mwilsnd/maplibre-gl-js/commit/50e77e992)) | Depth sublayers are represented; clipping masks are not yet available in context-free WebGPU | Treat clipping as the next render-pass/lifecycle milestone, not a layer-local workaround |
+| Depth sublayers and clipping masks ([commit](https://github.com/mwilsnd/maplibre-gl-js/commit/50e77e992)) | Depth sublayers are represented; portable fragment clipping now handles tile boundaries and retained-parent/descendant overlap on both devices | Replace the bounded shader fallback with render-pass stencil masks when luma's WebGPU adapter exposes a working stencil attachment |
 | Background rendering ([commit](https://github.com/mwilsnd/maplibre-gl-js/commit/2191eae1c)) | Solid and patterned backgrounds were reimplemented with shared semantic values | Compare pattern edge cases and projection behavior before parity claims |
 
 ### Authority and compatibility rule
@@ -108,7 +147,7 @@ Renderer-neutral files in `src/render` are intended to be adaptable inputs to mi
 | --- | --- | --- | --- |
 | WebGL2 and WebGPU device initialization | `luma.createDevice`, explicit WebGL and WebGPU adapters, `Device.lost` | Explicit and automatic device selection, initialization errors, device loss, and removal during initialization | Confirm initialization policy and error types against the Phase 4.1 contract |
 | Canvas and swap-chain sizing | `CanvasContext.setDrawingBufferSize` and current framebuffer access | Resize is handled by the luma backend | Exercise resize, pixel ratio, antialiasing, and context restoration across browsers |
-| Frame and render-pass lifecycle | `Device.beginRenderPass`, `RenderPass.end`, `Device.submit` | One on-screen color/depth pass is implemented | Stencil clipping, offscreen passes, multisampling, render-to-texture, and pass dependency ordering |
+| Frame and render-pass lifecycle | `Device.beginRenderPass`, `RenderPass.end`, `Device.submit` | One on-screen color/depth pass and portable tile-overlap clipping are implemented | General stencil state, offscreen passes, multisampling, render-to-texture, and pass dependency ordering |
 | Backend-neutral draw description | Core render pipelines, vertex arrays, bindings, and render-pass parameters | Layer draw functions construct cached pipelines and bindings for both devices | Adapt to the Phase 2 Drawable contract and determine which translation belongs in MapLibre versus luma |
 | Vertex and index buffers | `Device.createBuffer`, `Buffer.write`, vertex arrays | Existing bucket CPU arrays upload lazily without changing worker formats | Settle the Phase 4.3 dual-buffer ownership contract, revisions, partial updates, and device-loss recovery |
 | Uniform buffers | Uniform buffers and buffer-range bindings | Typed, shared uniform layouts drive GLSL and WGSL paths | Adopt the Phase 2.1 UBO ABI, validate dynamic-offset behavior, and remove temporary adapter workarounds |
@@ -117,7 +156,7 @@ Renderer-neutral files in `src/render` are intended to be adaptable inputs to mi
 | Shader portability | Separate GLSL ES 3.00 and WGSL shader modules | Both shader languages share uniform layouts and deterministic binding allocation | Decide whether maintained dual sources, generated WGSL, or another translation strategy is acceptable |
 | Resource lifetime | Explicit `destroy` on device resources | Backend and per-bucket registries release buffers, textures, pipelines, and vertex arrays | Central accounting, device-loss reconstruction, style reload stress, and formal ownership in Drawables |
 | Instanced rendering | Instance step modes and instanced draws | Available through core but not the focus of the prototype | Align with Phase 3 rather than introducing prototype-specific layouts |
-| Debugging and diagnostics | luma resource identifiers, statistics, and logging | Demo logging and resource counts can expose luma work | Define stable performance counters, leak thresholds, and useful MapLibre debug integration |
+| Debugging and diagnostics | luma resource identifiers, statistics, and logging | Resource-count tests detect leaks; the demo reports smoothed FPS/frame time during interaction | Add stable CPU/GPU timing, allocation counters, and useful MapLibre debug integration |
 | Custom layers | Raw core resources can be exposed internally | Not supported | Preserve the existing custom-layer API or design an explicit backend-neutral successor without leaking the renderer SPI |
 
 ## What the prototype currently demonstrates
@@ -126,22 +165,23 @@ Renderer-neutral files in `src/render` are intended to be adaptable inputs to mi
 - The optional `maplibre-gl/luma` entry creates a luma WebGL2 or WebGPU device with adapters passed directly to device creation.
 - WebGPU initialization does not create or request a WebGL compatibility context.
 - Background, fill, circle, line, raster, and an initial symbol path execute through luma core on planar Mercator maps.
+- Fill, line, circle, and raster shaders clip geometry to tile bounds and suppress retained parent fragments covered by visible descendants. Shared sparse-tile and out-of-bounds fixtures exercise this on both devices.
 - Bucket CPU arrays and worker serialization remain unchanged.
 - Shared typed uniform layouts can populate both GLSL uniform blocks and WGSL bindings.
 - Backend-owned buffers can be created, updated, and destroyed without a MapLibre WebGL `Context`.
 - The same render fixtures exercise the luma WebGL2 and WebGPU paths.
 
-These results demonstrate feasibility, not complete renderer parity. Terrain, globe, sky, clipping-dependent rendering, offscreen and multi-pass layers, debug rendering, and custom layers remain outside the demonstrated scope.
+These results demonstrate feasibility, not complete renderer parity. Terrain, globe, sky, general stencil-dependent rendering, offscreen and multi-pass layers, debug rendering, and custom layers remain outside the demonstrated scope.
 
 ### Current layer coverage
 
 | Layer family | Demonstrated behavior | Known gap |
 | --- | --- | --- |
 | Background | Solid color, opacity, patterns, pitch, and rotation | Globe and render-to-texture paths |
-| Fill | Solid and data-driven color/opacity, outlines, antialiasing, translation, and depth sublayers | Fill patterns and clipping-dependent cases |
-| Circle | Data-driven paint, feature state, sort keys, stroke, blur, translation, pitch alignment, map/viewport scale, and geometry variants | Globe, terrain, and clipping-dependent cases |
-| Line | Solid and data-driven styling, blur, gaps, caps, and constant dash arrays | Pattern/gradient lines and data-driven dash arrays |
-| Raster | Tile sampling, opacity, resampling, brightness, saturation, contrast, and hue rotation | Full fade/crossfade behavior and non-tile image/video/canvas sources |
+| Fill | Solid and data-driven color/opacity, screen-space antialiased outlines, translation, depth sublayers, tile boundaries, and retained-parent overlap | Fill patterns and general stencil-dependent cases |
+| Circle | Data-driven paint, feature state, sort keys, stroke, blur, translation, pitch alignment, map/viewport scale, geometry variants, and retained-parent overlap | Exact screen-space clipping of viewport-aligned circle edges, globe, and terrain |
+| Line | Solid and data-driven styling, blur, gaps, caps, constant dash arrays, tile boundaries, and retained-parent overlap | Pattern/gradient lines and data-driven dash arrays |
+| Raster | Tile sampling, opacity, resampling, brightness, saturation, contrast, hue rotation, and retained-parent overlap | Full fade/crossfade behavior and non-tile image/video/canvas sources |
 | Symbol | Point-placed SDF text and SDF/bitmap icons using existing placement buffers | Line placement, complete collision/fade parity, and all symbol edge cases |
 | Other families | Unsupported layers are skipped with a warning per layer ID | Heatmap, hillshade, color relief, fill extrusion, custom, sky, atmosphere, terrain, globe, and debug drawing |
 
@@ -156,6 +196,7 @@ These results demonstrate feasibility, not complete renderer parity. Terrain, gl
 | `src/luma-core/index.ts` | Optional public entry and device-selection policy |
 | `src/luma-core/luma_renderer_backend.ts` | luma device, frame/pass lifecycle, uniform pools, diagnostics, and teardown |
 | `src/luma-core/uniform_abi.ts` | luma-specific typed layouts, GLSL/WGSL declarations, and uniform packing |
+| `src/luma-core/tile_clipping.ts` | Shared descendant-coverage calculation and matching GLSL/WGSL clipping helpers |
 | `src/luma-core/draw_*.ts` | Per-layer shaders, pipelines, bindings, and draw logic |
 | `src/luma-core/luma_resources.ts` | Translation from MapLibre buffers/segments to luma vertex arrays and draws |
 | `test/integration/luma` | Cross-device render parity, context-creation, and resource-lifetime tests |
@@ -165,9 +206,8 @@ These results demonstrate feasibility, not complete renderer parity. Terrain, gl
 
 These are intentionally local and should be deleted when the corresponding luma release makes them unnecessary:
 
-- luma 9.3.6 WebGPU does not preserve buffer-range objects when creating bind groups. WebGPU therefore uses a bounded pool of discrete immutable uniform buffers; WebGL2 uses aligned ranges in reusable uniform arenas.
+- luma 9.4.0's WebGPU render pass hard-codes the absence of a stencil aspect, even when a depth/stencil pipeline format is selected. Tile layers therefore use portable fragment clipping: each tile uniform carries up to sixteen merged visible-descendant rectangles. This covers MapLibre's normal one- and two-generation fallback sets without raw WebGPU access. A more fragmented set may leave overlap beyond the bounded list; remove this fallback when the adapter supports stencil load/store operations.
 - WebGPU requires a four-byte minimum stride for the one-byte symbol opacity attribute. `VertexBuffer.setLumaVertexBytePadding` repacks only that buffer without changing worker or bucket formats.
-- luma 9.3.6 `WebGPUVertexArray.destroy()` does not update the base resource statistic. The local vertex-array wrapper invokes base teardown so leak tests measure real lifetime correctly.
 - Indexed draw options differ between the luma WebGL2 and WebGPU adapters. `drawIndexed` contains the single translation point for segment offsets.
 - GLSL ES 3.00 and WGSL remain separate shader sources. Typed block definitions keep their layouts and binding slots synchronized but do not solve long-term shader-source maintenance.
 
@@ -222,11 +262,13 @@ A layer port should be a small vertical slice, not a second rendering architectu
 2. Reuse existing worker output and bucket CPU arrays. Add a renderer-neutral upload hook only when more than one backend needs it.
 3. Keep the uniform schema, packing, shaders, binding allocation, and pipeline cache in `src/luma-core` unless the classic renderer consumes the same semantic value helper.
 4. Provide both GLSL ES 3.00 and WGSL from the same typed uniform-block definitions.
-5. Include every pipeline-affecting property in the cache key and every segment offset in the vertex-array key.
-6. Register backend-global resources with `LumaRendererBackend` and tile-scoped resources with `Tile.registerBackendResource`. Verify replacement and destruction paths.
-7. Warn once and skip behavior that the tranche does not implement; do not silently route it through WebGL.
-8. Add the same fixture for luma WebGL2 and WebGPU, compare it with the existing expected image or classic renderer, and add a focused lifecycle/resource test where ownership changed.
-9. Re-run the WebGPU no-WebGL-context invariant and confirm the normal entry still builds without resolving luma.
+5. For a tile-clipped layer, append `tileClippingUniformTypes` to its tile block, pack `getTileClippingUniformValues(coordinate, coordinates)`, pass a tile-local fragment position, and call the matching GLSL/WGSL helper before sampling or blending.
+6. Upload layer-constant blocks once per layer call and tile blocks once per tile. Never allocate or rewrite either block inside a segment loop.
+7. Include every pipeline-affecting property in the cache key and every segment offset in the vertex-array key.
+8. Register backend-global resources with `LumaRendererBackend` and tile-scoped resources with `Tile.registerBackendResource`. Verify replacement and destruction paths.
+9. Warn once and skip behavior that the tranche does not implement; do not silently route it through WebGL.
+10. Add the same fixture for luma WebGL2 and WebGPU, compare it with the existing expected image or classic renderer, and add a focused lifecycle/resource test where ownership changed.
+11. Re-run the WebGPU no-WebGL-context invariant and confirm the normal entry still builds without resolving luma.
 
 Before calling a layer complete, cover literal and data-driven values, transitions, feature/global state where applicable, opaque/translucent passes, ordering, translation/pitch behavior, resize, style reload, tile unload, and device teardown.
 

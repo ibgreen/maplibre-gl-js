@@ -37,6 +37,7 @@
         webGLContextRequests = [];
         return requests;
     };
+    window.hasLumaPainterContext = () => Boolean(window.lumaTestMap?.painter?.context);
 
     async function applyOperations(map, operations = []) {
         for (const operation of operations) {

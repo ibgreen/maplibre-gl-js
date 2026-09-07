@@ -52,12 +52,16 @@
     "tinyqueue": "^3.0.0"
   },
   "peerDependencies": {
-    "@luma.gl/core": "9.3.6",
-    "@luma.gl/webgl": "9.3.6",
-    "@luma.gl/webgpu": "9.3.6"
+    "@luma.gl/core": "9.4.0",
+    "@luma.gl/shadertools": "9.4.0",
+    "@luma.gl/webgl": "9.4.0",
+    "@luma.gl/webgpu": "9.4.0"
   },
   "peerDependenciesMeta": {
     "@luma.gl/core": {
+      "optional": true
+    },
+    "@luma.gl/shadertools": {
       "optional": true
     },
     "@luma.gl/webgl": {
@@ -70,9 +74,10 @@
   "devDependencies": {
     "@mapbox/mapbox-gl-rtl-text": "^0.4.0",
     "@mapbox/mvt-fixtures": "^4.0.0",
-    "@luma.gl/core": "9.3.6",
-    "@luma.gl/webgl": "9.3.6",
-    "@luma.gl/webgpu": "9.3.6",
+    "@luma.gl/core": "9.4.0",
+    "@luma.gl/shadertools": "9.4.0",
+    "@luma.gl/webgl": "9.4.0",
+    "@luma.gl/webgpu": "9.4.0",
     "@stylistic/eslint-plugin": "^5.10.0",
     "@types/benchmark": "^2.1.5",
     "@types/d3": "^7.4.3",
@@ -171,6 +176,7 @@
     "build-benchmarks": "npm run build-dev && rolldown -c test/bench/rolldown_config_benchmarks.ts",
     "watch-benchmarks": "rolldown -c test/bench/rolldown_config_benchmarks.ts --watch",
     "bundle-stats": "cross-env BUILD=production BUNDLE=stats rolldown -c rolldown.config.ts",
+    "bundle-size-luma": "node test/build/luma_bundle_size.ts",
     "spellcheck": "cspell",
     "docs": "npm run generate-docs && docker compose run --rm docs",
     "start-server": "st --no-cache -H localhost --port 9966 .",

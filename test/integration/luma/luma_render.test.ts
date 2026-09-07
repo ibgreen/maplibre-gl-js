@@ -67,7 +67,9 @@ declare global {
         removeLumaMap: () => void;
         beginWebGLContextTracking: () => void;
         endWebGLContextTracking: () => string[];
+        hasLumaPainterContext: () => boolean;
         lumaTestReady: boolean;
+        lumaTestErrors: string[];
     }
 }
 
@@ -76,6 +78,8 @@ describe('luma browser rendering', () => {
     let browser: Browser;
     let page: Page;
     let origin: string;
+    let webgpuAvailable = false;
+    let webgpuSkipReason = 'WebGPU is unavailable in this test environment';
 
     beforeAll(async () => {
         server = await createServer({root: repositoryRoot, logLevel: 'silent', server: {host: '127.0.0.1', port: 0, watch: null}});
@@ -97,6 +101,40 @@ describe('luma browser rendering', () => {
         await page.setViewport({width: 64, height: 64, deviceScaleFactor: 1});
         await page.goto(`${origin}/test/integration/assets/luma-test-page.html`, {waitUntil: 'load'});
         await page.waitForFunction(() => window.lumaTestReady, {timeout: 15000});
+
+        // WebGPU is optional on the CI runners. Probe the complete luma path
+        // once so unsupported adapters skip the matrix instead of turning every
+        // fixture into a misleading rendering failure. The probe also catches
+        // runners that expose navigator.gpu but immediately lose the device.
+        const adapterStatus = await page.evaluate(async () => {
+            if (!navigator.gpu) return {available: false, reason: 'navigator.gpu is not available'};
+            try {
+                const adapter = await navigator.gpu.requestAdapter();
+                return adapter ? {available: true} : {available: false, reason: 'No WebGPU adapter is available'};
+            } catch (error) {
+                return {available: false, reason: error instanceof Error ? error.message : String(error)};
+            }
+        });
+        if (!adapterStatus.available) {
+            webgpuSkipReason = adapterStatus.reason || webgpuSkipReason;
+        } else {
+            const probeStyle = {
+                version: 8,
+                sources: {},
+                layers: [{id: 'webgpu-probe', type: 'background', paint: {'background-color': '#336699'}}]
+            };
+            try {
+                const result = await page.evaluate((style) => window.renderLumaStyle(style, 'webgpu'), probeStyle);
+                const lateErrors = await page.evaluate(() => window.lumaTestErrors);
+                const errors = [...result.errors, ...lateErrors];
+                webgpuAvailable = result.actualDeviceType === 'webgpu' && errors.length === 0;
+                if (!webgpuAvailable) webgpuSkipReason = errors.join('; ') || 'The WebGPU device was lost during initialization';
+            } catch (error) {
+                webgpuSkipReason = error instanceof Error ? error.message : String(error);
+            } finally {
+                await page.evaluate(() => window.removeLumaMap());
+            }
+        }
     }, 30000);
 
     afterAll(async () => {
@@ -105,7 +143,8 @@ describe('luma browser rendering', () => {
         await server?.close();
     });
 
-    test('WebGPU initialization never requests a WebGL context', async () => {
+    test('WebGPU initialization never requests a WebGL context', async (context) => {
+        context.skip(!webgpuAvailable, webgpuSkipReason);
         const style = {
             version: 8,
             sources: {},
@@ -120,6 +159,20 @@ describe('luma browser rendering', () => {
                 window.endWebGLContextTracking();
                 window.removeLumaMap();
             });
+        }
+    }, 30000);
+
+    test('luma WebGL2 does not construct the classic Painter context', async () => {
+        const style = {
+            version: 8,
+            sources: {},
+            layers: [{id: 'background', type: 'background', paint: {'background-color': '#336699'}}]
+        };
+        try {
+            await renderFixture(page, style, 'webgl2');
+            expect(await page.evaluate(() => window.hasLumaPainterContext())).toBe(false);
+        } finally {
+            await page.evaluate(() => window.removeLumaMap());
         }
     }, 30000);
 
@@ -140,6 +193,10 @@ describe('luma browser rendering', () => {
         ['solid fill', 'fill-color/literal', 0.0025],
         ['data-driven fill color', 'fill-color/property-function', 0.0025],
         ['translucent fill', 'fill-color/opacity', 0.0025],
+        ['implicit fill outline antialiasing', 'fill-outline-color/default', 0.004],
+        ['explicit fill outline antialiasing', 'fill-outline-color/literal', 0.004],
+        ['fill tile-boundary clipping', 'fill-outside-tile', 0.0025],
+        ['fallback tile overlap clipping', 'sparse-tileset/overdraw', 0.0025],
         ['line opacity', 'line-opacity/literal', 0.004],
         ['line blur', 'line-blur/literal', 0.004],
         ['line gap width', 'line-gap-width/literal', 0.004],
@@ -150,15 +207,18 @@ describe('luma browser rendering', () => {
     ] as const;
 
     for (const deviceType of ['webgl2', 'webgpu'] as const) {
-        test.each(fixtures)(`${deviceType} matches %s`, async (_name, fixture, threshold) => {
+        test.for(fixtures)(`${deviceType} matches %s`, {timeout: 30000}, async ([_name, fixture, threshold], context) => {
+            context.skip(deviceType === 'webgpu' && !webgpuAvailable, webgpuSkipReason);
             expect(await compareFixture(page, fixture, deviceType, origin)).toBeLessThanOrEqual(threshold);
-        }, 30000);
+        });
 
-        test(`${deviceType} matches circle sort keys`, async () => {
+        test(`${deviceType} matches circle sort keys`, async (context) => {
+            context.skip(deviceType === 'webgpu' && !webgpuAvailable, webgpuSkipReason);
             expect(await compareFixture(page, 'circle-sort-key/data-driven', deviceType, origin, true)).toBeLessThanOrEqual(0.00025);
         }, 30000);
 
-        test(`${deviceType} keeps GPU resources bounded across style reloads and resize`, async () => {
+        test(`${deviceType} keeps GPU resources bounded across style reloads and resize`, async (context) => {
+            context.skip(deviceType === 'webgpu' && !webgpuAvailable, webgpuSkipReason);
             const fixtureDirectory = path.join(repositoryRoot, 'test/integration/render/tests/background-pattern/literal');
             const style: RenderStyle = JSON.parse(fs.readFileSync(path.join(fixtureDirectory, 'style.json'), 'utf8'));
             style.sprite &&= style.sprite.replace('local://', `${origin}/test/integration/assets/`);

@@ -1,7 +1,7 @@
 {
     "dist/maplibre-gl.mjs": {
-        "raw": 563978,
-        "gzip": 140539
+        "raw": 565093,
+        "gzip": 140810
     },
     "dist/maplibre-gl-worker.mjs": {
         "raw": 19108,

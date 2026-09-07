@@ -3,6 +3,12 @@ import {Color} from '@maplibre/maplibre-gl-style-spec';
 import {translatePosition} from '../util/util.ts';
 import {createBufferLayout, drawIndexed, getVertexArray} from './luma_resources.ts';
 import type {LumaRendererBackend} from './luma_renderer_backend.ts';
+import {
+    getTileClippingUniformValues,
+    TILE_CLIPPING_GLSL,
+    TILE_CLIPPING_WGSL,
+    tileClippingUniformTypes
+} from './tile_clipping.ts';
 import {defineUniformBlock, type UniformPacking} from './uniform_abi.ts';
 
 import type {AttributeShaderType, BufferLayout, RenderPipeline, ShaderLayout} from '@luma.gl/core';
@@ -30,8 +36,9 @@ const SHADER_NAMES: Record<string, string> = {
 const FILL_TILE_UNIFORM_BLOCK = defineUniformBlock('tile', {
     u_matrix: 'mat4x4<f32>',
     u_translate: 'vec2<f32>',
-    u_drawable_padding: 'vec2<f32>',
-    u_factors: 'vec4<f32>'
+    u_world: 'vec2<f32>',
+    u_factors: 'vec4<f32>',
+    ...tileClippingUniformTypes
 } as const);
 
 const FILL_LAYER_UNIFORM_BLOCK = defineUniformBlock('layer', {
@@ -107,6 +114,8 @@ ${FILL_LAYER_UNIFORM_BLOCK.glslDeclaration}
 layout(location = 0) in ivec2 a_pos;
 ${declarations}
 out vec4 v_color;
+out vec2 v_tile_position;
+${outline ? 'out vec2 v_screen_position;' : ''}
 vec2 unpackFloat(float packedValue) {
     float highValue = floor(packedValue / 256.0);
     return vec2(highValue, packedValue - highValue * 256.0);
@@ -115,15 +124,25 @@ vec4 decodeColor(vec2 encodedColor) { return vec4(unpackFloat(encodedColor.x), u
 void main() {
     vec4 color = u_color; vec4 outline_color = u_outline_color; float opacity = u_values.x;
     ${evaluations}
-    gl_Position = u_matrix * vec4(vec2(a_pos) + u_translate, 0.0, 1.0);
+    vec2 tile_position = vec2(a_pos) + u_translate;
+    gl_Position = u_matrix * vec4(tile_position, 0.0, 1.0);
     v_color = ${outline ? 'outline_color' : 'color'} * opacity * u_values.y;
+    v_tile_position = tile_position;
+    ${outline ? 'v_screen_position = (gl_Position.xy / gl_Position.w + 1.0) * 0.5 * u_world;' : ''}
 }
 `,
         fragment: `#version 300 es
 precision highp float;
+${FILL_TILE_UNIFORM_BLOCK.glslDeclaration}
 in vec4 v_color;
+in vec2 v_tile_position;
+${outline ? 'in vec2 v_screen_position;' : ''}
 out vec4 fragColor;
-void main() { fragColor = v_color; }
+${TILE_CLIPPING_GLSL}
+void main() {
+    if (isTilePositionClipped(v_tile_position)) discard;
+    ${outline ? 'float alpha = 1.0 - smoothstep(0.0, 1.0, length(v_screen_position - gl_FragCoord.xy));\n    fragColor = v_color * alpha;' : 'fragColor = v_color;'}
+}
 `
     };
 }
@@ -138,7 +157,12 @@ ${FILL_LAYER_UNIFORM_BLOCK.wgslDeclaration}
 struct VertexInput {
     @location(0) a_pos: vec2<i32>${attributeFields ? `,\n    ${attributeFields}` : ''}
 };
-struct VertexOutput { @builtin(position) position: vec4<f32>, @location(0) color: vec4<f32> };
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) color: vec4<f32>,
+    @location(1) tilePosition: vec2<f32>,
+    @location(2) screenPosition: vec2<f32>
+};
 fn unpackFloat(packedValue: f32) -> vec2<f32> {
     let highValue = floor(packedValue / 256.0);
     return vec2<f32>(highValue, packedValue - highValue * 256.0);
@@ -148,13 +172,22 @@ fn decodeColor(encodedColor: vec2<f32>) -> vec4<f32> { return vec4<f32>(unpackFl
     var output: VertexOutput;
     var color = layer.u_color; var outline_color = layer.u_outline_color; var opacity = layer.u_values.x;
     ${evaluations}
-    var position = tile.u_matrix * vec4<f32>(vec2<f32>(input.a_pos) + tile.u_translate, 0.0, 1.0);
+    let tilePosition = vec2<f32>(input.a_pos) + tile.u_translate;
+    var position = tile.u_matrix * vec4<f32>(tilePosition, 0.0, 1.0);
+    output.screenPosition = vec2<f32>(
+        (position.x / position.w + 1.0) * 0.5 * tile.u_world.x,
+        (1.0 - position.y / position.w) * 0.5 * tile.u_world.y);
     position.z = (position.z + position.w) * 0.5;
     output.position = position;
     output.color = ${outline ? 'outline_color' : 'color'} * opacity * layer.u_values.y;
+    output.tilePosition = tilePosition;
     return output;
 }
-@fragment fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> { return input.color; }
+${TILE_CLIPPING_WGSL}
+@fragment fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
+    if (isTilePositionClipped(input.tilePosition)) { discard; }
+    ${outline ? 'let alpha = 1.0 - smoothstep(0.0, 1.0, length(input.screenPosition - input.position.xy));\n    return input.color * alpha;' : 'return input.color;'}
+}
 `;
 }
 
@@ -243,6 +276,7 @@ function drawFillPart(
             0
         ]
     }, packing);
+    const layerUniforms = backend.writeUniforms(layerData);
 
     for (const coordinate of coordinates) {
         const tile = tileManager.getTile(coordinate);
@@ -267,15 +301,17 @@ function drawFillPart(
         const tileData = FILL_TILE_UNIFORM_BLOCK.pack({
             u_matrix: projectionData.mainMatrix,
             u_translate: translation,
-            u_drawable_padding: [0, 0],
-            u_factors: factors
+            u_world: [painter.width, painter.height],
+            u_factors: factors,
+            ...getTileClippingUniformValues(coordinate, coordinates)
         }, packing);
+        const tileUniforms = backend.writeUniforms(tileData);
         const vertexBuffers = [bucket.layoutVertexBuffer, ...attributes.map((attribute) => attribute.vertexBuffer)];
         for (const segment of segments.get()) {
             const vertexArray = getVertexArray(backend.device, `${pipeline.id}-${segment.vertexOffset}`, shaderLayout, vertexBuffers, indexBuffer, segment.vertexOffset);
-            const tileUniforms = backend.writeUniforms(tileData);
-            const layerUniforms = backend.writeUniforms(layerData);
-            const sublayer = outline ? 2 : 1;
+            // An implicit outline uses a farther depth so the solid fill hides its
+            // inner half. An explicit outline intentionally overlays the fill.
+            const sublayer = outline ? (layer.getPaintProperty('fill-outline-color') ? 2 : 0) : 1;
             const depth = 1 - ((1 + painter.currentLayer) * painter.numSublayers + sublayer) * painter.depthEpsilon;
             backend.getRenderPass().setParameters({viewport: [0, 0, painter.width, painter.height, depth, depth]});
             drawIndexed(pipeline, backend.getRenderPass(), vertexArray, segment, {Tile: tileUniforms, Layer: layerUniforms}, outline ? 2 : 3);

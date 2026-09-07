@@ -4,7 +4,7 @@ import type {TriangleIndexArray, LineIndexArray, LineStripIndexArray} from '../d
 import type {Context} from './context.ts';
 import type {BackendBuffer, BackendDevice} from '../render/upload_context.ts';
 
-type BackendVertexArray = {destroy(): void};
+type BackendVertexArray = {destroy(): void; destroyed?: boolean};
 
 /**
  * @internal
@@ -87,7 +87,16 @@ export class IndexBuffer {
         }
         this.lumaBuffer?.destroy();
         this.lumaBuffer = null;
-        for (const vertexArray of this.lumaVertexArrays.values()) vertexArray.destroy();
+        for (const vertexArray of this.lumaVertexArrays.values()) {
+            vertexArray.destroy();
+            // WebGPU vertex arrays are CPU-only luma helpers. In luma 9.4 their
+            // public destroy() is intentionally a no-op, so release the base
+            // Resource bookkeeping when the helper remains marked as active.
+            if (vertexArray.destroyed === false) {
+                const destroyResource = (vertexArray as unknown as {destroyResource?: () => void}).destroyResource;
+                destroyResource?.call(vertexArray);
+            }
+        }
         this.lumaVertexArrays.clear();
     }
 }

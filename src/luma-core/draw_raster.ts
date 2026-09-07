@@ -2,6 +2,12 @@ import type {RenderPipeline, Sampler, ShaderLayout, Texture} from '@luma.gl/core
 
 import {drawIndexed, getVertexArray} from './luma_resources.ts';
 import type {LumaRendererBackend} from './luma_renderer_backend.ts';
+import {
+    getTileClippingUniformValues,
+    TILE_CLIPPING_GLSL,
+    TILE_CLIPPING_WGSL,
+    tileClippingUniformTypes
+} from './tile_clipping.ts';
 import {defineUniformBlock, type UniformPacking} from './uniform_abi.ts';
 
 import type {Painter, RenderOptions} from '../render/painter.ts';
@@ -11,7 +17,8 @@ import type {TileManager} from '../tile/tile_manager.ts';
 import type {OverscaledTileID} from '../tile/tile_id.ts';
 
 const RASTER_TILE_UNIFORM_BLOCK = defineUniformBlock('tile', {
-    u_matrix: 'mat4x4<f32>'
+    u_matrix: 'mat4x4<f32>',
+    ...tileClippingUniformTypes
 } as const);
 
 const RASTER_LAYER_UNIFORM_BLOCK = defineUniformBlock('layer', {
@@ -45,11 +52,14 @@ void main() {
 
 const RASTER_GLSL_FRAGMENT = `#version 300 es
 precision highp float;
+${RASTER_TILE_UNIFORM_BLOCK.glslDeclaration}
 ${RASTER_LAYER_UNIFORM_BLOCK.glslDeclaration}
 uniform sampler2D RasterTexture;
 in vec2 v_tex;
 out vec4 fragColor;
+${TILE_CLIPPING_GLSL}
 void main() {
+    if (isTilePositionClipped(v_tex * 8192.0)) discard;
     vec4 color = texture(RasterTexture, v_tex);
     if (color.a > 0.0) color.rgb /= color.a;
     vec3 rgb = color.rgb;
@@ -82,7 +92,9 @@ struct VertexOutput { @builtin(position) position: vec4<f32>, @location(0) textu
     output.textureCoordinate = rawPosition / 8192.0;
     return output;
 }
+${TILE_CLIPPING_WGSL}
 @fragment fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
+    if (isTilePositionClipped(input.textureCoordinate * 8192.0)) { discard; }
     var color = textureSample(RasterTexture, RasterSampler, input.textureCoordinate);
     if (color.a > 0.0) { color = vec4<f32>(color.rgb / color.a, color.a); }
     var rgb = color.rgb;
@@ -245,6 +257,7 @@ export function drawLumaRaster(
         ],
         u_values1: [getContrastFactor(layer.paint.get('raster-contrast')), ...spinWeights]
     }, packing);
+    const layerUniforms = backend.writeUniforms(layerData);
     const minimumTileZoom = coordinates[coordinates.length - 1].overscaledZ;
 
     for (const coordinate of coordinates) {
@@ -258,9 +271,11 @@ export function drawLumaRaster(
             applyTerrainMatrix: false
         });
         const mesh = painter.style.projection.getMeshFromTileID(backend.uploadContext, coordinate.canonical, false, true, 'raster');
-        const tileData = RASTER_TILE_UNIFORM_BLOCK.pack({u_matrix: projectionData.mainMatrix}, packing);
+        const tileData = RASTER_TILE_UNIFORM_BLOCK.pack({
+            u_matrix: projectionData.mainMatrix,
+            ...getTileClippingUniformValues(coordinate, coordinates)
+        }, packing);
         const tileUniforms = backend.writeUniforms(tileData);
-        const layerUniforms = backend.writeUniforms(layerData);
         const depth = 1 - ((1 + painter.currentLayer) * painter.numSublayers + coordinate.overscaledZ - minimumTileZoom) * painter.depthEpsilon;
         backend.getRenderPass().setParameters({
             viewport: [0, 0, painter.width, painter.height, depthWriteEnabled ? depth : 0, depthWriteEnabled ? depth : 1]
